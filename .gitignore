@@ -10,6 +10,9 @@
 /.next/
 /out/
 
+/.agent
+/.jai1
+/.windsurf
 # production
 /build
 

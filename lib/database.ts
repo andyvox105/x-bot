@@ -24,6 +24,12 @@ export interface SearchConfig {
   keyword: string;
   description?: string;
   enabled?: boolean;
+  language?: string;    // e.g. "en"
+  min_faves?: number;   // e.g. 100
+  min_retweets?: number;// e.g. 50
+  min_replies?: number; // e.g. 10
+  verified_only?: boolean; // Filter for verified accounts
+  time_window_hours?: number; // e.g. 24 for last 24h
   created_at?: string;
   updated_at?: string;
 }
@@ -37,6 +43,13 @@ export interface ScrapedPost {
   timestamp: string;
   url: string;
   scraped_at?: string;
+  discord_sent?: boolean;  // Đánh dấu đã gửi Discord chưa
+  metrics?: {              // Thêm metrics
+    likes: number;
+    retweets: number;
+    replies: number;
+    views: number;
+  };
 }
 
 // Helper functions để đọc/ghi file
@@ -84,18 +97,33 @@ export const dbOperations = {
 
   createSearchConfig: (config: Omit<SearchConfig, 'id' | 'created_at' | 'updated_at'>): number => {
     const configs = readConfigs();
-    const newId = configs.length > 0 
-      ? Math.max(...configs.map(c => c.id || 0)) + 1 
+
+    // Deduplication check: case-insensitive keyword match
+    const existing = configs.find(c => c.keyword.toLowerCase() === config.keyword.toLowerCase());
+    if (existing && existing.id) {
+      console.log(`⚠️ Config for "${config.keyword}" already exists (ID: ${existing.id}). Skipping creation.`);
+      return existing.id;
+    }
+
+    const newId = configs.length > 0
+      ? Math.max(...configs.map(c => c.id || 0)) + 1
       : 1;
-    
+
     const newConfig: SearchConfig = {
-      ...config,
+      // Default values for "Viral" scraping (User Request)
+      language: 'en',
+      verified_only: true,
+      time_window_hours: 168, // 7 days
+      min_faves: 1000,
+      min_retweets: 200,
+      min_replies: 100,
+      ...config, // Override defaults if provided
       id: newId,
       enabled: config.enabled !== false,
       created_at: new Date().toISOString(),
       updated_at: new Date().toISOString(),
     };
-    
+
     configs.push(newConfig);
     writeConfigs(configs);
     return newId;
@@ -104,7 +132,7 @@ export const dbOperations = {
   updateSearchConfig: (id: number, config: Partial<SearchConfig>) => {
     const configs = readConfigs();
     const index = configs.findIndex(c => c.id === id);
-    
+
     if (index === -1) {
       throw new Error('Config not found');
     }
@@ -130,7 +158,7 @@ export const dbOperations = {
     const configs = readConfigs();
     const filtered = configs.filter(c => c.id !== id);
     writeConfigs(filtered);
-    
+
     // Also delete related posts
     const posts = readPosts();
     const filteredPosts = posts.filter(p => p.search_config_id !== id);
@@ -140,15 +168,15 @@ export const dbOperations = {
   // Scraped Posts
   saveScrapedPost: (post: Omit<ScrapedPost, 'id' | 'scraped_at'>) => {
     const posts = readPosts();
-    
+
     // Check if post already exists
     const exists = posts.some(p => p.post_id === post.post_id);
     if (exists) {
       return; // Skip duplicate
     }
 
-    const newId = posts.length > 0 
-      ? Math.max(...posts.map(p => p.id || 0)) + 1 
+    const newId = posts.length > 0
+      ? Math.max(...posts.map(p => p.id || 0)) + 1
       : 1;
 
     const newPost: ScrapedPost = {
@@ -163,7 +191,7 @@ export const dbOperations = {
 
   getScrapedPosts: (searchConfigId?: number, limit: number = 50): ScrapedPost[] => {
     let posts = readPosts();
-    
+
     if (searchConfigId) {
       posts = posts.filter(p => p.search_config_id === searchConfigId);
     }
@@ -176,5 +204,31 @@ export const dbOperations = {
     });
 
     return posts.slice(0, limit);
+  },
+
+  // Lấy các bài chưa gửi Discord
+  getPendingDiscordPosts: (): ScrapedPost[] => {
+    const posts = readPosts();
+    return posts.filter(p => !p.discord_sent);
+  },
+
+  // Đánh dấu bài đã gửi Discord
+  markDiscordSent: (postId: string) => {
+    const posts = readPosts();
+    const index = posts.findIndex(p => p.post_id === postId);
+    if (index !== -1) {
+      posts[index].discord_sent = true;
+      writePosts(posts);
+    }
+  },
+
+  // Set trạng thái đã gửi Discord (dùng để resend/reset)
+  setDiscordSent: (postId: string, sent: boolean) => {
+    const posts = readPosts();
+    const index = posts.findIndex(p => p.post_id === postId);
+    if (index !== -1) {
+      posts[index].discord_sent = sent;
+      writePosts(posts);
+    }
   },
 };

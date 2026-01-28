@@ -52,10 +52,10 @@ export function getAccount(id: string): Account | undefined {
   return accounts.find(acc => acc.id === id);
 }
 
-export function addAccount(name: string, cookies: Cookie[], dailyLimit: number = 50): Account {
+export function addAccount(name: string, cookies: Cookie[], dailyLimit: number = 150): Account {
   const accounts = loadAccounts();
   const id = `acc_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`;
-  
+
   const account: Account = {
     id,
     name: name || `Account ${accounts.length + 1}`,
@@ -77,7 +77,7 @@ export function addAccount(name: string, cookies: Cookie[], dailyLimit: number =
 export function updateAccount(id: string, updates: Partial<Account>): Account | null {
   const accounts = loadAccounts();
   const index = accounts.findIndex(acc => acc.id === id);
-  
+
   if (index === -1) {
     return null;
   }
@@ -95,7 +95,7 @@ export function updateAccount(id: string, updates: Partial<Account>): Account | 
 export function deleteAccount(id: string): boolean {
   const accounts = loadAccounts();
   const filtered = accounts.filter(acc => acc.id !== id);
-  
+
   if (filtered.length === accounts.length) {
     return false; // Account không tồn tại
   }
@@ -106,21 +106,21 @@ export function deleteAccount(id: string): boolean {
 
 export function getAvailableAccount(): Account | null {
   const accounts = loadAccounts().filter(acc => acc.enabled);
-  
+
   if (accounts.length === 0) {
     return null;
   }
 
   // Tìm account có rate limit còn lại
   const today = new Date().toISOString().split('T')[0];
-  
+
   const availableAccounts = accounts.filter(acc => {
     // Reset nếu đã qua ngày mới
     if (acc.rateLimit.lastResetDate !== today) {
       acc.rateLimit.scrapeCount = 0;
       acc.rateLimit.lastResetDate = today;
     }
-    
+
     return acc.rateLimit.scrapeCount < acc.rateLimit.dailyLimit;
   });
 
@@ -141,13 +141,13 @@ export function getAvailableAccount(): Account | null {
 export function recordAccountScrape(accountId: string): { success: boolean; remaining: number; limit: number } {
   const accounts = loadAccounts();
   const account = accounts.find(acc => acc.id === accountId);
-  
+
   if (!account) {
     throw new Error('Account not found');
   }
 
   const today = new Date().toISOString().split('T')[0];
-  
+
   // Reset nếu đã qua ngày mới
   if (account.rateLimit.lastResetDate !== today) {
     account.rateLimit.scrapeCount = 0;
@@ -180,7 +180,7 @@ export function getAccountStatus(accountId: string): { remaining: number; limit:
   }
 
   const today = new Date().toISOString().split('T')[0];
-  
+
   // Reset nếu đã qua ngày mới
   if (account.rateLimit.lastResetDate !== today) {
     account.rateLimit.scrapeCount = 0;

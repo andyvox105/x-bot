@@ -7,20 +7,25 @@
     "build": "next build",
     "start": "next start",
     "lint": "next lint",
-    "postinstall": "playwright install chromium"
+    "pipeline": "npx tsx scripts/run-pipeline.ts",
+    "discover": "npx tsx scripts/auto-discover.ts",
+    "loop": "npx tsx scripts/master-loop.ts",
+    "send-pending": "npx tsx scripts/send-pending.ts",
+    "send-all": "npx tsx scripts/send-all-pending.ts"
   },
   "dependencies": {
+    "@google/generative-ai": "^0.24.1",
     "next": "^14.0.0",
+    "playwright": "^1.40.0",
     "react": "^18.2.0",
-    "react-dom": "^18.2.0",
-    "playwright": "^1.40.0"
+    "react-dom": "^18.2.0"
   },
   "devDependencies": {
     "@types/node": "^20.0.0",
     "@types/react": "^18.2.0",
     "@types/react-dom": "^18.2.0",
-    "typescript": "^5.0.0",
     "eslint": "^8.0.0",
-    "eslint-config-next": "^14.0.0"
+    "eslint-config-next": "^14.0.0",
+    "typescript": "^5.0.0"
   }
 }
