@@ -14,6 +14,14 @@ export interface SearchConfig {
   updated_at?: string;
 }
 
+interface CookieStatus {
+  hasAlert: boolean;
+  alertMessage: string | null;
+  expired: number;
+  expiredNames: string[];
+  expiredAccounts: Array<{ id: string; name: string; message: string; lastChecked: string }>;
+}
+
 export default function Home() {
   const [configs, setConfigs] = useState<SearchConfig[]>([]);
   const [loading, setLoading] = useState(true);
@@ -21,6 +29,7 @@ export default function Home() {
   const [scraping, setScraping] = useState(false);
   const [rateLimit, setRateLimit] = useState<{ remaining: number; limit: number; scrapeCount: number } | null>(null);
   const [accounts, setAccounts] = useState<any[]>([]);
+  const [cookieStatus, setCookieStatus] = useState<CookieStatus | null>(null);
 
   const fetchConfigs = async () => {
     try {
@@ -34,10 +43,25 @@ export default function Home() {
     }
   };
 
+  const fetchCookieStatus = async () => {
+    try {
+      const response = await fetch('/api/cookie-status');
+      const data = await response.json();
+      setCookieStatus(data);
+    } catch (error) {
+      console.error('Error fetching cookie status:', error);
+    }
+  };
+
   useEffect(() => {
     fetchConfigs();
     fetchRateLimit();
     fetchAccounts();
+    fetchCookieStatus();
+
+    // Auto-refresh cookie status mỗi 30 giây
+    const interval = setInterval(fetchCookieStatus, 30000);
+    return () => clearInterval(interval);
   }, []);
 
   const fetchAccounts = async () => {
@@ -113,7 +137,7 @@ export default function Home() {
         accountMsg += `\n\nAccount tiếp theo: ${data.nextAvailableAccount.name} (${data.nextAvailableAccount.remaining} còn lại)`;
       }
       alert(message + accountMsg);
-      
+
       // Refresh accounts và rate limit
       fetchAccounts();
       fetchRateLimit();
@@ -143,7 +167,7 @@ export default function Home() {
         {/* Multi-Account Status */}
         {accounts.length > 0 ? (
           <div style={{ marginTop: '12px' }}>
-            <div style={{ 
+            <div style={{
               padding: '12px',
               backgroundColor: '#dbeafe',
               borderRadius: '6px',
@@ -161,7 +185,7 @@ export default function Home() {
                     key={acc.id}
                     style={{
                       padding: '8px 12px',
-                      backgroundColor: acc.enabled 
+                      backgroundColor: acc.enabled
                         ? (remaining > 10 ? '#d1fae5' : remaining > 0 ? '#fef3c7' : '#fee2e2')
                         : '#f3f4f6',
                       borderRadius: '6px',
@@ -176,7 +200,7 @@ export default function Home() {
             </div>
           </div>
         ) : rateLimit && (
-          <div style={{ 
+          <div style={{
             marginTop: '12px',
             padding: '12px',
             backgroundColor: rateLimit.remaining > 10 ? '#d1fae5' : rateLimit.remaining > 0 ? '#fef3c7' : '#fee2e2',

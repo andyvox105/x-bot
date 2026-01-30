@@ -16,6 +16,8 @@
 # production
 /build
 
+
+
 # misc
 .DS_Store
 *.pem
@@ -48,3 +50,6 @@ data/rate-limit.json
 
 # multi-account data
 data/accounts.json
+data/scrape-configs.json
+EXTERNAL-API-translate.md
+jai-scrape.md

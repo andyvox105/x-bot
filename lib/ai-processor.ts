@@ -1,132 +1,153 @@
 
-import { GoogleGenerativeAI } from '@google/generative-ai';
+import { analyzePostWithHana } from './hana-api';
 
 export interface AIAnalysisResult {
     isQuality: boolean;
     reason?: string;
-    // summary field removed as per user request
+    // Long summary with bullet points for key ideas
+    summaryBullets?: string;
     jpTranslation?: string;
     viTranslation?: string;
+    // Quality score for ranking (0-100)
+    qualityScore?: number;
 }
 
-export async function processPostWithAI(content: string, author: string): Promise<AIAnalysisResult> {
-    // Không giới hạn độ dài - chỉ cần có content
+export interface PostWithScore {
+    post: any;
+    score: number;
+    analysis?: AIAnalysisResult;
+}
+
+export async function processPostWithAI(
+    content: string,
+    author: string,
+    metrics?: { likes?: number; retweets?: number; replies?: number }
+): Promise<AIAnalysisResult> {
+    // No length limit - just need content
     if (!content || content.trim().length === 0) {
         return { isQuality: false, reason: "Empty content" };
     }
 
-    // Check for API Key
-    if (!process.env.GEMINI_API_KEY) {
-        console.error("❌ Error: GEMINI_API_KEY is missing in .env");
-        return { isQuality: false, reason: "Missing API Key" };
-    }
-
-    const genAI = new GoogleGenerativeAI(process.env.GEMINI_API_KEY);
-    const model = genAI.getGenerativeModel({ model: "gemini-flash-latest" });
+    console.log(`   🤖 Analyzing with heuristics + HANA translation...`);
 
     try {
-        const prompt = `
-        Analyze the following X.com post by "${author}".
-        
-        Content:
-        """
-        ${content}
-        """
-
-        Task 1: Quality Content Filter
-        - REJECT if the post is:
-          * Obvious spam (crypto scam, fake giveaway, bot-generated gibberish)
-          * Contains profanity, hate speech, or offensive language
-          * Pure promotional content without value (just links, ads)
-          * Low-effort posts (just emojis, "first!", "this", etc.)
-        - ACCEPT if the post contains:
-          * News, announcements, insights about AI/tech
-          * Technical discussions, tutorials, code examples
-          * Product launches, updates, or demos
-          * Industry analysis or opinions from experts
-        - When in doubt, ACCEPT the post.
-
-        Task 2: Translate (ONLY if accepted)
-        - Translate/summarize the post in Japanese (Natural style).
-        - Translate/summarize the post in Vietnamese (Natural style).
-
-        Output JSON strictly (no markdown, no extra text):
-        {
-            "isQuality": boolean,
-            "reason": "short explanation if rejected",
-            "jp": "Japanese translation",
-            "vi": "Vietnamese translation"
-        }
-        `;
-
-        const result = await model.generateContent(prompt);
-        const response = await result.response;
-        let text = response.text();
-
-        // Clean up markdown code blocks if Gemini wraps output in ```json ... ```
-        text = text.replace(/^```json/g, '').replace(/^```/g, '').replace(/```$/g, '').trim();
-
-        const jsonResult = JSON.parse(text);
-
+        // analyzePostWithHana uses heuristics for scoring, HANA for translation
+        const result = await analyzePostWithHana(content, author, metrics);
         return {
-            isQuality: jsonResult.isQuality,
-            reason: jsonResult.reason,
-            jpTranslation: jsonResult.jp,
-            viTranslation: jsonResult.vi
+            isQuality: result.isQuality,
+            reason: result.reason,
+            summaryBullets: result.summaryBullets,
+            viTranslation: result.translatedContent,
+            qualityScore: result.score,
         };
-
-    } catch (error) {
-        console.error("AI Processing Error:", error);
-        return { isQuality: false, reason: "AI Error" };
+    } catch (error: any) {
+        console.error(`❌ Analysis Error: ${error.message}`);
+        return { isQuality: false, reason: `Analysis Error: ${error.message}` };
     }
 }
 
 
-export async function analyzeTrends(posts: string[]): Promise<string[]> {
+// Filter and select top N highest quality posts from list
+// Strategy: Score ALL posts with AI (OpenAI), then only translate top N
+export async function selectTopQualityPosts(posts: any[], topN: number = 3): Promise<PostWithScore[]> {
     if (!posts || posts.length === 0) return [];
 
-    if (!process.env.GEMINI_API_KEY) {
-        console.error("❌ Error: GEMINI_API_KEY is missing in .env");
-        return [];
+    const hasOpenAI = !!process.env.OPENAI_API_KEY;
+    console.log(`🔍 Evaluating ${posts.length} posts with ${hasOpenAI ? 'OpenAI' : 'heuristics'}...`);
+
+    // PHASE 1: Score all posts
+    const { scorePostWithAI } = await import('./hana-api');
+
+    const allScored: { post: any; score: number; reason?: string; category?: string }[] = [];
+
+    for (let i = 0; i < posts.length; i++) {
+        const post = posts[i];
+        const result = await scorePostWithAI(post.content, post.author, post.metrics);
+        allScored.push({
+            post,
+            score: result.score,
+            reason: result.reason,
+            category: result.category
+        });
+
+        // Small delay between API calls (if using OpenAI)
+        if (hasOpenAI && i < posts.length - 1) {
+            await new Promise(r => setTimeout(r, 200));
+        }
     }
 
-    const genAI = new GoogleGenerativeAI(process.env.GEMINI_API_KEY);
-    const model = genAI.getGenerativeModel({ model: "gemini-flash-latest" });
+    // Sort by score descending
+    allScored.sort((a, b) => b.score - a.score);
 
-    // Combine posts for context, limiting length to avoid token limits
-    const contentSample = posts.slice(0, 50).join("\n---\n");
+    console.log(`📊 Score distribution:`);
+    console.log(`   - Highest: ${allScored[0]?.score || 0}`);
+    console.log(`   - Lowest: ${allScored[allScored.length - 1]?.score || 0}`);
+    console.log(`   - Average: ${Math.round(allScored.reduce((sum, p) => sum + p.score, 0) / allScored.length)}`);
 
-    try {
-        const prompt = `
-        Analyze the following X.com posts related to AI & Tech.
-        Identify 3-5 emerging emerging trends, specific product names, or companies that are gaining traction or hype.
+    // Get top N highest scoring posts
+    const topCandidates = allScored.slice(0, topN);
 
-        Criteria:
-        - precise names (e.g. "Sora", "DeepSeek-V3", "Grok 3", "Q*", "Blackwell").
-        - NOT generic terms (e.g. "AI", "LLM", "Bot", "Future").
-        - NOT extremely common existing ones (e.g. "ChatGPT", "Google", "Microsoft") unless coupled with a new version.
-        - Ignore crypto tickers (e.g. $BTC, $SOL).
+    console.log(`\n🏆 Top ${topN} posts selected:`);
+    topCandidates.forEach((p, i) => {
+        console.log(`   ${i + 1}. Score: ${p.score} - ${p.post.author?.substring(0, 40)}${p.category ? ` (${p.category})` : ''}`);
+    });
 
-        Content:
-        """
-        ${contentSample}
-        """
+    // PHASE 2: Only translate top N posts (saves API calls)
+    console.log(`\n📝 Translating ${topCandidates.length} posts to Japanese & Vietnamese...`);
 
-        Output strictly a JSON array of strings:
-        ["Entity1", "Entity2"]
-        `;
+    const { translateToVietnamese, translateToJapanese, generateSummaryBullets } = await import('./hana-api');
+    const scoredPosts: PostWithScore[] = [];
 
-        const result = await model.generateContent(prompt);
-        const response = await result.response;
-        let text = response.text();
+    for (let i = 0; i < topCandidates.length; i++) {
+        const { post, score } = topCandidates[i];
+        console.log(`   [${i + 1}/${topCandidates.length}] Translating: ${post.author?.substring(0, 30)}...`);
 
-        text = text.replace(/^```json/g, '').replace(/^```/g, '').replace(/```$/g, '').trim();
+        try {
+            // Translate content to both languages (parallel)
+            const [viTranslation, jpTranslation] = await Promise.all([
+                translateToVietnamese(post.content, `Post by ${post.author}`),
+                translateToJapanese(post.content, `Post by ${post.author}`)
+            ]);
+            const summaryBullets = generateSummaryBullets(viTranslation);
 
-        const trends = JSON.parse(text);
-        return Array.isArray(trends) ? trends : [];
+            scoredPosts.push({
+                post,
+                score,
+                analysis: {
+                    isQuality: true,
+                    qualityScore: score,
+                    viTranslation,
+                    jpTranslation,
+                    summaryBullets,
+                    reason: 'Top quality post'
+                }
+            });
+            console.log(`   ✅ Translated! (VI + JP)`);
 
-    } catch (error) {
-        console.error("Trend Analysis Error:", error);
-        return [];
+            // Small delay between API calls
+            if (i < topCandidates.length - 1) {
+                await new Promise(r => setTimeout(r, 1000));
+            }
+        } catch (error) {
+            console.error(`   ❌ Translation error: ${error}`);
+            // Still add with original text
+            scoredPosts.push({
+                post,
+                score,
+                analysis: {
+                    isQuality: true,
+                    qualityScore: score,
+                    viTranslation: post.content,
+                    jpTranslation: post.content,
+                    summaryBullets: generateSummaryBullets(post.content),
+                    reason: 'Top quality post (translation failed)'
+                }
+            });
+        }
     }
+
+    return scoredPosts;
 }
+
+// analyzeTrends has been removed - only using HANA API
+// If trend analysis is needed, can be implemented separately with HANA API

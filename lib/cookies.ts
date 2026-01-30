@@ -15,7 +15,7 @@ export interface Cookie {
   sameSite?: 'Strict' | 'Lax' | 'None';
 }
 
-// Đảm bảo thư mục data tồn tại
+// Ensure data directory exists
 if (!fs.existsSync(dataDir)) {
   fs.mkdirSync(dataDir, { recursive: true });
 }
@@ -37,12 +37,12 @@ export function loadCookies(): Cookie[] {
 export function saveCookies(cookies: Cookie[]): void {
   try {
     // Validate cookies format
-    const validCookies = cookies.filter(cookie => 
-      cookie.name && 
-      cookie.value && 
+    const validCookies = cookies.filter(cookie =>
+      cookie.name &&
+      cookie.value &&
       cookie.domain
     );
-    
+
     fs.writeFileSync(cookiesPath, JSON.stringify(validCookies, null, 2));
     console.log(`Saved ${validCookies.length} cookies`);
   } catch (error) {

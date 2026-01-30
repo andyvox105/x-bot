@@ -5,12 +5,12 @@ const dataDir = path.join(process.cwd(), 'data');
 const configsPath = path.join(dataDir, 'search-configs.json');
 const postsPath = path.join(dataDir, 'scraped-posts.json');
 
-// Đảm bảo thư mục data tồn tại
+// Ensure data directory exists
 if (!fs.existsSync(dataDir)) {
   fs.mkdirSync(dataDir, { recursive: true });
 }
 
-// Khởi tạo file nếu chưa tồn tại
+// Initialize files if they don't exist
 if (!fs.existsSync(configsPath)) {
   fs.writeFileSync(configsPath, JSON.stringify([], null, 2));
 }
@@ -43,8 +43,9 @@ export interface ScrapedPost {
   timestamp: string;
   url: string;
   scraped_at?: string;
-  discord_sent?: boolean;  // Đánh dấu đã gửi Discord chưa
-  metrics?: {              // Thêm metrics
+  discord_sent?: boolean;      // Flag: sent to Discord
+  discord_sent_date?: string;  // Date sent to Discord (YYYY-MM-DD) to avoid duplicates
+  metrics?: {
     likes: number;
     retweets: number;
     replies: number;
@@ -52,7 +53,7 @@ export interface ScrapedPost {
   };
 }
 
-// Helper functions để đọc/ghi file
+// Helper functions to read/write files
 function readConfigs(): SearchConfig[] {
   try {
     const data = fs.readFileSync(configsPath, 'utf-8');
@@ -206,29 +207,98 @@ export const dbOperations = {
     return posts.slice(0, limit);
   },
 
-  // Lấy các bài chưa gửi Discord
+  // Get posts not sent to Discord today
   getPendingDiscordPosts: (): ScrapedPost[] => {
     const posts = readPosts();
-    return posts.filter(p => !p.discord_sent);
+    const today = new Date().toISOString().split('T')[0]; // YYYY-MM-DD
+    // Only get posts not sent today
+    return posts.filter(p => !p.discord_sent || p.discord_sent_date !== today);
   },
 
-  // Đánh dấu bài đã gửi Discord
+  // Get posts eligible to send today (not sent today)
+  getTodayEligiblePosts: (): ScrapedPost[] => {
+    const posts = readPosts();
+    const today = new Date().toISOString().split('T')[0];
+    // Get posts not yet sent today
+    return posts.filter(p => p.discord_sent_date !== today);
+  },
+
+  // Mark post as sent to Discord with date
   markDiscordSent: (postId: string) => {
     const posts = readPosts();
     const index = posts.findIndex(p => p.post_id === postId);
     if (index !== -1) {
+      const today = new Date().toISOString().split('T')[0];
       posts[index].discord_sent = true;
+      posts[index].discord_sent_date = today;
       writePosts(posts);
     }
   },
 
-  // Set trạng thái đã gửi Discord (dùng để resend/reset)
+  // Set Discord sent status (for resend/reset)
   setDiscordSent: (postId: string, sent: boolean) => {
     const posts = readPosts();
     const index = posts.findIndex(p => p.post_id === postId);
     if (index !== -1) {
       posts[index].discord_sent = sent;
+      if (!sent) {
+        posts[index].discord_sent_date = undefined;
+      }
       writePosts(posts);
     }
+  },
+
+  // Count today's eligible posts
+  countTodayEligiblePosts: (): number => {
+    const posts = readPosts();
+    const today = new Date().toISOString().split('T')[0];
+    return posts.filter(p => p.discord_sent_date !== today).length;
+  },
+
+  // Cleanup old posts not sent to Discord (older than X days)
+  // Helps free up eligible pool and ensures new posts are prioritized
+  cleanupOldPosts: (maxAgeDays: number = 3): { deleted: number; remaining: number } => {
+    const posts = readPosts();
+    const now = new Date();
+    const cutoffTime = now.getTime() - (maxAgeDays * 24 * 60 * 60 * 1000);
+
+    // Keep posts that:
+    // 1. Were sent to Discord (keep history)
+    // 2. OR are still new (within maxAgeDays)
+    const postsToKeep = posts.filter(p => {
+      // If sent to Discord, keep (history)
+      if (p.discord_sent) return true;
+
+      // If not sent, check age
+      const scrapedAt = new Date(p.scraped_at || p.timestamp).getTime();
+      return scrapedAt >= cutoffTime;
+    });
+
+    const deletedCount = posts.length - postsToKeep.length;
+
+    if (deletedCount > 0) {
+      writePosts(postsToKeep);
+      console.log(`🧹 Cleaned up ${deletedCount} old posts (> ${maxAgeDays} days, not sent to Discord).`);
+    }
+
+    return { deleted: deletedCount, remaining: postsToKeep.length };
+  },
+
+  // Get overview statistics
+  getStats: (): { total: number; sent: number; pending: number; oldUnsent: number } => {
+    const posts = readPosts();
+    const today = new Date().toISOString().split('T')[0];
+    const threeDaysAgo = new Date();
+    threeDaysAgo.setDate(threeDaysAgo.getDate() - 3);
+
+    const sent = posts.filter(p => p.discord_sent).length;
+    const pending = posts.filter(p => !p.discord_sent).length;
+    const oldUnsent = posts.filter(p => {
+      if (p.discord_sent) return false;
+      const scrapedAt = new Date(p.scraped_at || p.timestamp);
+      return scrapedAt < threeDaysAgo;
+    }).length;
+
+    return { total: posts.length, sent, pending, oldUnsent };
   },
 };

@@ -8,15 +8,19 @@ const dataDir = path.dirname(accountsPath);
 
 export interface Account {
   id: string;
-  name: string; // Tên account (tùy chọn, để dễ nhận biết)
+  name: string; // Account name (optional, for identification)
   cookies: Cookie[];
   rateLimit: RateLimitData;
   enabled: boolean;
   createdAt: string;
   lastUsed?: string;
+  // Cookie status: valid = working, expired = logged out, unknown = not checked
+  cookieStatus?: 'valid' | 'expired' | 'unknown';
+  cookieStatusLastChecked?: string; // Last check time
+  cookieStatusMessage?: string; // Error message (if any)
 }
 
-// Đảm bảo thư mục data tồn tại
+// Ensure data directory exists
 if (!fs.existsSync(dataDir)) {
   fs.mkdirSync(dataDir, { recursive: true });
 }
@@ -85,7 +89,7 @@ export function updateAccount(id: string, updates: Partial<Account>): Account | 
   accounts[index] = {
     ...accounts[index],
     ...updates,
-    id, // Đảm bảo không thay đổi ID
+    id, // Ensure ID doesn't change
   };
 
   saveAccounts(accounts);
@@ -97,7 +101,7 @@ export function deleteAccount(id: string): boolean {
   const filtered = accounts.filter(acc => acc.id !== id);
 
   if (filtered.length === accounts.length) {
-    return false; // Account không tồn tại
+    return false; // Account doesn't exist
   }
 
   saveAccounts(filtered);
@@ -111,11 +115,11 @@ export function getAvailableAccount(): Account | null {
     return null;
   }
 
-  // Tìm account có rate limit còn lại
+  // Find account with remaining rate limit
   const today = new Date().toISOString().split('T')[0];
 
   const availableAccounts = accounts.filter(acc => {
-    // Reset nếu đã qua ngày mới
+    // Reset if new day
     if (acc.rateLimit.lastResetDate !== today) {
       acc.rateLimit.scrapeCount = 0;
       acc.rateLimit.lastResetDate = today;
@@ -125,10 +129,10 @@ export function getAvailableAccount(): Account | null {
   });
 
   if (availableAccounts.length === 0) {
-    return null; // Tất cả accounts đều hết limit
+    return null; // All accounts have reached limit
   }
 
-  // Chọn account có nhiều limit còn lại nhất
+  // Select account with most remaining limit
   availableAccounts.sort((a, b) => {
     const aRemaining = a.rateLimit.dailyLimit - a.rateLimit.scrapeCount;
     const bRemaining = b.rateLimit.dailyLimit - b.rateLimit.scrapeCount;
@@ -148,7 +152,7 @@ export function recordAccountScrape(accountId: string): { success: boolean; rema
 
   const today = new Date().toISOString().split('T')[0];
 
-  // Reset nếu đã qua ngày mới
+  // Reset if new day
   if (account.rateLimit.lastResetDate !== today) {
     account.rateLimit.scrapeCount = 0;
     account.rateLimit.lastResetDate = today;
@@ -181,7 +185,7 @@ export function getAccountStatus(accountId: string): { remaining: number; limit:
 
   const today = new Date().toISOString().split('T')[0];
 
-  // Reset nếu đã qua ngày mới
+  // Reset if new day
   if (account.rateLimit.lastResetDate !== today) {
     account.rateLimit.scrapeCount = 0;
     account.rateLimit.lastResetDate = today;
@@ -191,5 +195,69 @@ export function getAccountStatus(accountId: string): { remaining: number; limit:
     remaining: account.rateLimit.dailyLimit - account.rateLimit.scrapeCount,
     limit: account.rateLimit.dailyLimit,
     scrapeCount: account.rateLimit.scrapeCount,
+  };
+}
+
+// Mark account cookie as expired (logged out)
+export function markCookieExpired(accountId: string, message?: string): boolean {
+  const accounts = loadAccounts();
+  const account = accounts.find(acc => acc.id === accountId);
+
+  if (!account) {
+    return false;
+  }
+
+  account.cookieStatus = 'expired';
+  account.cookieStatusLastChecked = new Date().toISOString();
+  account.cookieStatusMessage = message || 'Login required';
+  account.enabled = false; // Auto-disable problematic account
+
+  saveAccounts(accounts);
+  console.log(`⚠️ Account "${account.name}" cookie expired: ${message || 'Login required'}`);
+  return true;
+}
+
+// Mark account cookie as valid
+export function markCookieValid(accountId: string): boolean {
+  const accounts = loadAccounts();
+  const account = accounts.find(acc => acc.id === accountId);
+
+  if (!account) {
+    return false;
+  }
+
+  account.cookieStatus = 'valid';
+  account.cookieStatusLastChecked = new Date().toISOString();
+  account.cookieStatusMessage = undefined;
+
+  saveAccounts(accounts);
+  return true;
+}
+
+// Get list of accounts with expired cookies (for alerts)
+export function getExpiredAccounts(): Account[] {
+  const accounts = loadAccounts();
+  return accounts.filter(acc => acc.cookieStatus === 'expired');
+}
+
+// Get cookie status summary for all accounts
+export function getCookieStatusSummary(): {
+  total: number;
+  valid: number;
+  expired: number;
+  unknown: number;
+  expiredNames: string[];
+} {
+  const accounts = loadAccounts();
+  const valid = accounts.filter(acc => acc.cookieStatus === 'valid').length;
+  const expired = accounts.filter(acc => acc.cookieStatus === 'expired');
+  const unknown = accounts.filter(acc => !acc.cookieStatus || acc.cookieStatus === 'unknown').length;
+
+  return {
+    total: accounts.length,
+    valid,
+    expired: expired.length,
+    unknown,
+    expiredNames: expired.map(acc => acc.name),
   };
 }

@@ -1,7 +1,7 @@
 import { chromium, Browser, Page } from 'playwright';
 import { SearchConfig } from './database';
 import { loadCookies, Cookie } from './cookies';
-import { getAvailableAccount, recordAccountScrape, Account } from './multi-account';
+import { getAvailableAccount, recordAccountScrape, Account, markCookieExpired, markCookieValid } from './multi-account';
 
 export interface XPost {
   postId: string;
@@ -23,7 +23,7 @@ export class XComScraper {
 
   async init() {
     if (!this.browser) {
-      // Có thể set headless: false để debug (xem browser đang làm gì)
+      // Can set headless: false for debugging (see what the browser is doing)
       const headless = process.env.HEADLESS !== 'false';
       this.browser = await chromium.launch({
         headless: headless,
@@ -72,15 +72,25 @@ export class XComScraper {
 
   private parseMetric(text: string): number {
     if (!text) return 0;
-    const clean = text.trim().toUpperCase().replace(/,/g, '');
-    if (clean.includes('K')) {
-      return parseFloat(clean.replace('K', '')) * 1000;
-    } else if (clean.includes('M')) {
-      return parseFloat(clean.replace('M', '')) * 1000000;
-    } else if (clean.includes('B')) {
-      return parseFloat(clean.replace('B', '')) * 1000000000;
+
+    // Get number from text (can be like "17,252 Likes" or "17.3K")
+    // First, extract the number part and suffix
+    const match = text.match(/([\d,.]+)\s*(K|M|B)?/i);
+    if (!match) return 0;
+
+    const numStr = match[1].replace(/,/g, ''); // Remove thousands separator
+    const suffix = (match[2] || '').toUpperCase();
+    const num = parseFloat(numStr);
+
+    if (isNaN(num)) return 0;
+
+    // Multiply by corresponding factor
+    switch (suffix) {
+      case 'K': return Math.round(num * 1000);
+      case 'M': return Math.round(num * 1000000);
+      case 'B': return Math.round(num * 1000000000);
+      default: return Math.round(num);
     }
-    return parseFloat(clean) || 0;
   }
 
   async searchPosts(queryOrConfig: string | SearchConfig, limit: number = 10, account?: Account): Promise<XPost[]> {
@@ -98,13 +108,13 @@ export class XComScraper {
       await this.init();
     }
 
-    // Sử dụng account được cung cấp hoặc tìm account available
+    // Use provided account or find available account
     let activeAccount = account;
     if (!activeAccount) {
       activeAccount = getAvailableAccount() ?? undefined;
     }
 
-    // Fallback: sử dụng cookies cũ nếu không có account nào
+    // Fallback: use old cookies if no account available
     let cookies: Cookie[] = [];
     if (activeAccount) {
       cookies = activeAccount.cookies;
@@ -127,7 +137,7 @@ export class XComScraper {
       }
     }
 
-    // Tạo context với user agent, headers và cookies
+    // Create context with user agent, headers and cookies
     const contextOptions: any = {
       userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
       extraHTTPHeaders: {
@@ -138,7 +148,7 @@ export class XComScraper {
 
     const context = await this.browser!.newContext(contextOptions);
 
-    // Thêm cookies vào context nếu có
+    // Add cookies to context if available
     if (cookies.length > 0) {
       await context.addCookies(cookies);
       console.log(`Loaded ${cookies.length} cookies for authentication`);
@@ -149,24 +159,24 @@ export class XComScraper {
 
     try {
 
-      // Navigate to X.com search với timeout dài hơn
+      // Navigate to X.com search with longer timeout
       // Remove &f=live to default to "Top" search (Trending)
       const searchUrl = `https://x.com/search?q=${encodeURIComponent(keyword)}&src=typed_query`;
       await page.goto(searchUrl, {
         waitUntil: 'domcontentloaded',
-        timeout: 60000, // 60 giây
+        timeout: 60000, // 60 seconds
       });
 
-      // Chờ trang load và kiểm tra xem có yêu cầu đăng nhập không
+      // Wait for page to load and check if login is required
       await page.waitForTimeout(5000);
 
-      // Debug: Lấy URL và title để kiểm tra
+      // Debug: Get URL and title to check
       const currentUrl = page.url();
       const pageTitle = await page.title();
       console.log(`Current URL: ${currentUrl}`);
       console.log(`Page title: ${pageTitle}`);
 
-      // Kiểm tra xem có yêu cầu đăng nhập không - thử nhiều cách
+      // Check if login is required - try multiple methods
       const loginSelectors = [
         'text=/Sign in|Log in|Đăng nhập/i',
         '[data-testid="login"]',
@@ -188,48 +198,59 @@ export class XComScraper {
         }
       }
 
-      // Kiểm tra xem có redirect đến login page không
+      // Check if redirected to login page
       if (currentUrl.includes('/i/flow/login') || currentUrl.includes('/login')) {
         loginRequired = true;
         console.warn('Redirected to login page');
       }
 
       if (loginRequired) {
-        console.warn('X.com yêu cầu đăng nhập. Cần đăng nhập để scrape dữ liệu.');
+        console.warn('X.com requires login. Login needed to scrape data.');
         console.warn(`Cookies loaded: ${cookies.length}`);
-        return posts; // Trả về mảng rỗng
+
+        // Mark this account's cookie as expired
+        if (activeAccount) {
+          markCookieExpired(activeAccount.id, 'Login required detected - Cookie expired or invalid');
+        }
+
+        return posts; // Return empty array
       }
 
-      // Chờ posts xuất hiện với timeout
+      // If not required to login -> Cookie is still valid
+      if (activeAccount) {
+        markCookieValid(activeAccount.id);
+      }
+
+      // Wait for posts with timeout
       try {
         await page.waitForSelector('[data-testid="tweet"]', { timeout: 30000 });
         console.log('Found tweets on page');
       } catch (e) {
-        console.warn('Không tìm thấy tweets với selector [data-testid="tweet"]');
+        console.warn('No tweets found with selector [data-testid="tweet"]');
 
-        // Debug: Lấy HTML để xem trang có gì
+        // Debug: Get HTML to see what the page contains
         const bodyText = await page.textContent('body');
         console.log(`Body text length: ${bodyText?.length || 0}`);
         console.log(`Body preview: ${bodyText?.substring(0, 200)}`);
 
-        // Thử scroll để trigger load
+        // Try scrolling to trigger load
         await page.evaluate(() => {
           window.scrollTo(0, document.body.scrollHeight);
         });
-        await page.waitForTimeout(5000); // Tăng thời gian chờ
+        await page.waitForTimeout(5000); // Increase wait time
       }
 
-      // Scroll để load thêm posts
+      // Scroll to load more posts
       await page.evaluate(() => {
         window.scrollTo(0, document.body.scrollHeight);
       });
       await page.waitForTimeout(5000);
 
-      // Extract posts - thử nhiều selectors khác nhau
+      // Extract posts - try multiple selectors
       let postElements = await page.$$('[data-testid="tweet"]');
       console.log(`Found ${postElements.length} elements with [data-testid="tweet"]`);
 
-      // Nếu không tìm thấy, thử selector khác
+      // If not found, try other selectors
       if (postElements.length === 0) {
         postElements = await page.$$('article[data-testid="tweet"]');
         console.log(`Found ${postElements.length} elements with article[data-testid="tweet"]`);
@@ -240,7 +261,7 @@ export class XComScraper {
         console.log(`Found ${postElements.length} elements with div[data-testid="tweet"]`);
       }
 
-      // Thử các selectors khác nếu vẫn không tìm thấy
+      // Try other selectors if still not found
       if (postElements.length === 0) {
         postElements = await page.$$('article');
         console.log(`Found ${postElements.length} article elements`);
@@ -250,7 +271,36 @@ export class XComScraper {
         try {
           const element = postElements[i];
 
-          // Extract author - thử nhiều cách
+          // Check if this is a retweet or reply - skip if so
+          const socialContext = await element.$('[data-testid="socialContext"]');
+          const isRetweet = socialContext !== null;
+
+          // Check for reply indicators
+          const elementText = await element.textContent() || '';
+          const isReply = elementText.includes('Replying to') ||
+            elementText.includes('Show this thread') ||
+            await element.$('div[data-testid="reply"]') !== null;
+
+          // Check for quoted tweet (retweet with comment)
+          const isQuoteTweet = await element.$('[data-testid="card.wrapper"]') !== null ||
+            elementText.includes('Quote Tweet');
+
+          if (isRetweet) {
+            console.log(`Skipped retweet at index ${i}`);
+            continue;
+          }
+
+          if (isReply) {
+            console.log(`Skipped reply at index ${i}`);
+            continue;
+          }
+
+          if (isQuoteTweet) {
+            console.log(`Skipped quote tweet at index ${i}`);
+            continue;
+          }
+
+          // Extract author - try multiple methods
           let author = 'Unknown';
           const authorSelectors = [
             '[data-testid="User-Name"]',
@@ -381,7 +431,7 @@ export class XComScraper {
             }
           }
 
-          // Chỉ thêm post nếu có content
+          // Only add post if it has content
           if (content.trim() && content.length > 10) {
             posts.push({
               postId,
@@ -400,11 +450,11 @@ export class XComScraper {
     } catch (error: any) {
       console.error('Error scraping X.com:', error);
 
-      // Kiểm tra xem có phải lỗi timeout không
+      // Check if it's a timeout error
       if (error.name === 'TimeoutError') {
         throw new Error(
-          'Timeout khi truy cập X.com. X.com có thể yêu cầu đăng nhập hoặc có bot protection. ' +
-          'Vui lòng thử lại sau hoặc cần đăng nhập vào X.com trước.'
+          'Timeout accessing X.com. X.com may require login or has bot protection. ' +
+          'Please try again later or login to X.com first.'
         );
       }
 
@@ -415,8 +465,8 @@ export class XComScraper {
     }
 
     if (posts.length === 0) {
-      console.warn(`Không tìm thấy bài đăng nào cho từ khóa: ${keyword}`);
-      console.warn('Có thể X.com yêu cầu đăng nhập hoặc từ khóa không có kết quả.');
+      console.warn(`No posts found for keyword: ${keyword}`);
+      console.warn('X.com may require login or keyword has no results.');
     }
 
     return posts;
@@ -430,7 +480,7 @@ export class XComScraper {
       if (!config.enabled || !config.id) continue;
 
       try {
-        // Tìm account available cho mỗi search (có thể chuyển account nếu cần)
+        // Find available account for each search (may switch account if needed)
         const availableAccount = getAvailableAccount();
         if (availableAccount && availableAccount.id !== currentAccount?.id) {
           currentAccount = availableAccount;
@@ -497,7 +547,7 @@ export class XComScraper {
 
         results.set(config.id, posts);
 
-        // Ghi nhận scrape cho account này
+        // Record scrape for this account
         if (currentAccount) {
           const scrapeRecord = recordAccountScrape(currentAccount.id);
           console.log(`Account ${currentAccount.name}: ${scrapeRecord.remaining}/${scrapeRecord.limit} remaining`);

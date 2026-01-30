@@ -1,53 +1,60 @@
 
 import dotenv from 'dotenv';
-dotenv.config(); // Ensure env vars are loaded
+dotenv.config();
 
 import { XComScraper } from '../lib/xcom-scraper';
 import { dbOperations } from '../lib/database';
-import { processPostWithAI } from '../lib/ai-processor';
+import { selectTopQualityPosts } from '../lib/ai-processor';
 import { sendDiscordNotification } from '../lib/discord';
 
-// Hardcoded Webhook for verification (User provided)
 const DISCORD_WEBHOOK_URL = process.env.DISCORD_WEBHOOK_URL || "";
-
-function parseEnvInt(name: string, defaultValue: number) {
-    const raw = process.env[name];
-    if (!raw) return defaultValue;
-    const value = parseInt(raw, 10);
-    return Number.isFinite(value) ? value : defaultValue;
-}
+const TOP_POSTS_COUNT = 3; // Number of top quality posts to send to Discord
 
 export async function runPipeline() {
-    console.log("🚀 Starting News Pipeline: Scrape -> AI -> Discord");
-    console.log("--------------------------------------------------");
+    console.log("🚀 Starting Daily News Pipeline");
+    console.log("================================");
+    console.log("📋 Process:");
+    console.log("   1. Scrape posts from all keywords");
+    console.log("   2. AI scores and filters top 3 quality posts");
+    console.log("   3. Translate in detail with bullet points");
+    console.log("   4. Send to Discord");
+    console.log("================================\n");
 
     if (!DISCORD_WEBHOOK_URL) {
         console.error("❌ DISCORD_WEBHOOK_URL is missing in .env");
         return;
     }
 
-    const AI_DELAY_MS = parseEnvInt('PIPELINE_AI_DELAY_MS', 3000);
+    if (!process.env.HANA_API_KEY) {
+        console.error("❌ HANA_API_KEY is missing in .env");
+        return;
+    }
 
     const scraper = new XComScraper();
     await scraper.init();
 
     try {
-        // 1. Scrape Configs (Enabled only)
+        // PHASE 0: Cleanup old posts (> 3 days, not sent to Discord)
+        const cleanup = dbOperations.cleanupOldPosts(3);
+        if (cleanup.deleted > 0) {
+            console.log(`🧹 Deleted ${cleanup.deleted} old posts (> 3 days). Remaining: ${cleanup.remaining} posts.\n`);
+        }
+
+        // PHASE 1: Scrape all configs
+        console.log("📡 PHASE 1: Scraping posts from all keywords...\n");
         const configs = dbOperations.getAllSearchConfigs().filter(c => c.enabled);
+        console.log(`📋 Processing ${configs.length} search configurations.`);
 
-        // For testing, just pick one config (Gemini or AI) to save tokens/time
-        // const targetConfigs = configs.filter(c => c.keyword.toLowerCase().includes('gemini') || c.keyword.toLowerCase().includes('ai')).slice(0, 1);
-        const targetConfigs = configs; // Run all enabled for real test
-
-        console.log(`📋 Processing ${targetConfigs.length} search configurations.`);
-
-        const results = await scraper.scrapeMultipleSearches(targetConfigs);
+        const results = await scraper.scrapeMultipleSearches(configs);
 
         let totalNewPosts = 0;
+        const allScrapedPosts: any[] = [];
+
         for (const [configId, posts] of results.entries()) {
-            console.log(`\n🔍 Config ID ${configId}: Found ${posts.length} posts.`);
+            console.log(`🔍 Config ID ${configId}: Found ${posts.length} posts.`);
 
             for (const post of posts) {
+                // Save to database
                 dbOperations.saveScrapedPost({
                     search_config_id: configId,
                     post_id: post.postId,
@@ -63,69 +70,56 @@ export async function runPipeline() {
 
         console.log(`\n✅ Scraping complete! Found ${totalNewPosts} new posts.`);
 
-        // 2. Process pending posts with AI and send to Discord (no long wait)
-        console.log("\n📤 Processing and sending pending posts to Discord...");
+        // PHASE 2: Get today's eligible posts (not sent today)
+        console.log("\n🤖 PHASE 2: AI selecting top quality posts...\n");
 
-        const pendingPosts = dbOperations.getPendingDiscordPosts();
-        console.log(`📋 Found ${pendingPosts.length} posts to process with AI.`);
+        const eligiblePosts = dbOperations.getTodayEligiblePosts();
+        console.log(`📋 Found ${eligiblePosts.length} eligible posts for today (not sent today).`);
 
-        if (pendingPosts.length === 0) {
-            console.log("✅ No pending posts to process!");
+        if (eligiblePosts.length === 0) {
+            console.log("✅ No eligible posts to process! All posts were already sent today.");
             return;
         }
 
+        // AI scores and filters top N posts
+        const topPosts = await selectTopQualityPosts(eligiblePosts, TOP_POSTS_COUNT);
+
+        if (topPosts.length === 0) {
+            console.log("❌ No quality posts found after AI filtering.");
+            return;
+        }
+
+        // PHASE 3: Send top posts to Discord
+        console.log(`\n📤 PHASE 3: Sending top ${topPosts.length} posts to Discord...\n`);
+
         let sentCount = 0;
-        let skippedCount = 0;
-        let errorCount = 0;
+        for (const { post, score, analysis } of topPosts) {
+            console.log(`\n🏆 [${sentCount + 1}/${topPosts.length}] Score: ${score}/100`);
+            console.log(`   Author: ${post.author}`);
+            console.log(`   Content: ${post.content.substring(0, 80)}...`);
 
-        for (const post of pendingPosts) {
-            console.log(`\n🤖 [${sentCount + skippedCount + 1}/${pendingPosts.length}] Processing: ${post.author}`);
-            console.log(`   ${post.content.substring(0, 70)}...`);
+            if (analysis) {
+                await sendDiscordNotification(DISCORD_WEBHOOK_URL, post, analysis);
+                dbOperations.markDiscordSent(post.post_id);
+                sentCount++;
+                console.log(`   ✅ Sent to Discord!`);
+            }
 
-            try {
-                const analysis = await processPostWithAI(post.content, post.author);
-
-                if (analysis.isQuality) {
-                    console.log(`✅ Quality Content! Sending to Discord...`);
-                    await sendDiscordNotification(DISCORD_WEBHOOK_URL, post, analysis);
-                    dbOperations.markDiscordSent(post.post_id);
-                    sentCount++;
-                    console.log(`📤 Sent with AI translation!`);
-                } else {
-                    console.log(`🚫 Skipped: ${analysis.reason}`);
-
-                    if (analysis.reason === 'Missing API Key' || analysis.reason === 'AI Error' || analysis.reason === 'AI Processing Error') {
-                        console.log('⚠️  Giữ trạng thái pending để chạy lại khi AI sẵn sàng.');
-                        errorCount++;
-                    } else {
-                        dbOperations.markDiscordSent(post.post_id);
-                        skippedCount++;
-                    }
-                }
-
-                if (sentCount + skippedCount < pendingPosts.length) {
-                    await new Promise(r => setTimeout(r, AI_DELAY_MS));
-                }
-            } catch (error: any) {
-                console.error(`❌ AI Processing Error: ${error?.message || error}`);
-                errorCount++;
+            // Delay between posts
+            if (sentCount < topPosts.length) {
+                await new Promise(r => setTimeout(r, 2000));
             }
         }
 
-        console.log(`\n📊 Results: Sent: ${sentCount}, Skipped: ${skippedCount}, Errors: ${errorCount}`);
+        console.log(`\n📊 Results: Sent ${sentCount}/${TOP_POSTS_COUNT} top quality posts to Discord.`);
 
     } catch (error) {
         console.error("❌ Pipeline Error:", error);
     } finally {
         await scraper.close();
-        console.log("\n--------------------------------------------------");
+        console.log("\n================================");
         console.log("🏁 Pipeline Finished.");
     }
-}
-
-// Check for API Key
-if (!process.env.GEMINI_API_KEY) {
-    console.error("⚠️  MISSING GEMINI_API_KEY in .env file! AI features will fail.");
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {

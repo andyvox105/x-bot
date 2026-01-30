@@ -11,12 +11,12 @@ export interface RateLimitData {
   lastScrapeTime?: string;
 }
 
-// Đảm bảo thư mục data tồn tại
+// Ensure data directory exists
 if (!fs.existsSync(dataDir)) {
   fs.mkdirSync(dataDir, { recursive: true });
 }
 
-const DEFAULT_DAILY_LIMIT = 50; // Giới hạn mặc định: 50 lần scrape/ngày
+const DEFAULT_DAILY_LIMIT = 50; // Default limit: 50 scrapes/day
 
 function getTodayDate(): string {
   return new Date().toISOString().split('T')[0]; // YYYY-MM-DD
@@ -33,8 +33,8 @@ function loadRateLimitData(): RateLimitData {
     }
     const data = fs.readFileSync(rateLimitPath, 'utf-8');
     const parsed = JSON.parse(data);
-    
-    // Reset nếu đã qua ngày mới
+
+    // Reset if new day
     const today = getTodayDate();
     if (parsed.lastResetDate !== today) {
       return {
@@ -43,7 +43,7 @@ function loadRateLimitData(): RateLimitData {
         dailyLimit: parsed.dailyLimit || DEFAULT_DAILY_LIMIT,
       };
     }
-    
+
     return {
       lastResetDate: parsed.lastResetDate || today,
       scrapeCount: parsed.scrapeCount || 0,
@@ -71,16 +71,16 @@ function saveRateLimitData(data: RateLimitData): void {
 export function canScrape(): { allowed: boolean; remaining: number; limit: number; message?: string } {
   const data = loadRateLimitData();
   const remaining = Math.max(0, data.dailyLimit - data.scrapeCount);
-  
+
   if (data.scrapeCount >= data.dailyLimit) {
     return {
       allowed: false,
       remaining: 0,
       limit: data.dailyLimit,
-      message: `Đã đạt giới hạn ${data.dailyLimit} lần scrape hôm nay. Vui lòng đợi đến ngày mai hoặc tăng giới hạn trong Settings.`,
+      message: `Reached limit of ${data.dailyLimit} scrapes today. Please wait until tomorrow or increase the limit in Settings.`,
     };
   }
-  
+
   return {
     allowed: true,
     remaining,
@@ -90,20 +90,20 @@ export function canScrape(): { allowed: boolean; remaining: number; limit: numbe
 
 export function recordScrape(): { success: boolean; remaining: number; limit: number; message?: string } {
   const data = loadRateLimitData();
-  
+
   if (data.scrapeCount >= data.dailyLimit) {
     return {
       success: false,
       remaining: 0,
       limit: data.dailyLimit,
-      message: `Đã đạt giới hạn ${data.dailyLimit} lần scrape hôm nay.`,
+      message: `Reached limit of ${data.dailyLimit} scrapes today.`,
     };
   }
-  
+
   data.scrapeCount += 1;
   data.lastScrapeTime = new Date().toISOString();
   saveRateLimitData(data);
-  
+
   return {
     success: true,
     remaining: data.dailyLimit - data.scrapeCount,
@@ -117,9 +117,9 @@ export function getRateLimitStatus(): RateLimitData {
 
 export function setDailyLimit(limit: number): void {
   if (limit < 1 || limit > 1000) {
-    throw new Error('Giới hạn phải từ 1 đến 1000');
+    throw new Error('Limit must be between 1 and 1000');
   }
-  
+
   const data = loadRateLimitData();
   data.dailyLimit = limit;
   saveRateLimitData(data);
