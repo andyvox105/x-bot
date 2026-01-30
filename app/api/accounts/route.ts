@@ -30,6 +30,8 @@ export async function GET() {
         lastResetDate: acc.rateLimit.lastResetDate,
       },
       cookieCount: acc.cookies.length,
+      cookieStatus: acc.cookieStatus || 'unknown',
+      cookieStatusMessage: acc.cookieStatusMessage,
       createdAt: acc.createdAt,
       lastUsed: acc.lastUsed,
     }));

@@ -109,15 +109,24 @@ export async function sendDiscordNotification(webhookUrl: string, post: any, ana
     }
 }
 
-export async function sendCookieExpiryNotification(webhookUrl: string, accountName: string) {
+/**
+ * Gửi thông báo khi Cookie bị lỗi/hết hạn (KHÔNG phải do user tắt)
+ */
+export async function sendCookieExpiryNotification(webhookUrl: string, accountName: string, reason?: string) {
     if (!webhookUrl) return;
 
+    const reasonText = reason || 'Login required detected - Cookie expired or invalid';
+
     const embed = {
-        title: "🔴 [CRITICAL] Authentication Session Expired",
-        description: `System has detected an authentication failure for account: **${accountName}**.\n\n**Action Required:** Current session is invalid. Please update credentials in the Account Settings dashboard to restore service.\n\n---\n\n**Yêu cầu xử lý:** Phiên đăng nhập của tài khoản **${accountName}** đã hết hạn hoặc không khả dụng. Vui lòng cập nhật Cookie trong mục Cấu hình để khôi phục dịch vụ.`,
+        title: "🔴 [CRITICAL] Cookie Authentication Error",
+        description: `**Account:** \`${accountName}\`\n\n**Error Type:** Cookie Error (NOT disabled by user)\n**Reason:** ${reasonText}\n\n---\n\n**Action Required:** The authentication cookie has expired or become invalid. Please update the cookies in Account Settings to restore scraping functionality.\n\n**Yêu cầu xử lý:** Cookie xác thực của tài khoản **${accountName}** đã hết hạn hoặc lỗi. Vui lòng cập nhật Cookie mới trong phần Cấu hình.`,
         color: 15548997, // Red
+        fields: [
+            { name: "📊 Status", value: "🔴 Cookie Error", inline: true },
+            { name: "⚠️ Impact", value: "Cannot scrape until fixed", inline: true },
+        ],
         timestamp: new Date().toISOString(),
-        footer: { text: "JaiBotX System Monitoring" }
+        footer: { text: "JaiBotX System Monitoring • Cookie Issue" }
     };
 
     try {
@@ -126,21 +135,28 @@ export async function sendCookieExpiryNotification(webhookUrl: string, accountNa
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ embeds: [embed] })
         });
-        console.log(`⚠️ Sent Expiry Alert to Discord for ${accountName}`);
+        console.log(`⚠️ Sent Cookie Error Alert to Discord for ${accountName}`);
     } catch (error) {
         console.error("Error sending Discord alert:", error);
     }
 }
 
+/**
+ * Gửi thông báo khi Cookie sắp hết hạn (warning)
+ */
 export async function sendCookieWarningNotification(webhookUrl: string, accountName: string, daysRemaining: number) {
     if (!webhookUrl) return;
 
     const embed = {
-        title: "🟡 [WARNING] Session Health Advisory",
-        description: `Account credentials for **${accountName}** are approaching expiration.\n\n**Status:** Estimated remaining lifespan: **${daysRemaining.toFixed(1)} days**. Proactive renewal is recommended to avoid service interruption.\n\n---\n\n**Cảnh báo:** Trạng thái đăng nhập của tài khoản **${accountName}** sắp hết hạn.\n**Tình trạng:** Thời gian còn lại dự kiến: **${daysRemaining.toFixed(1)} ngày**.`,
+        title: "🟡 [WARNING] Cookie Expiry Warning",
+        description: `**Account:** \`${accountName}\`\n\n**Status:** Cookie will expire in approximately **${daysRemaining.toFixed(1)} days**.\n\n---\n\n**Recommendation:** Proactively refresh the cookies to avoid service interruption.\n\n**Cảnh báo:** Cookie của tài khoản **${accountName}** sẽ hết hạn trong khoảng **${daysRemaining.toFixed(1)} ngày**. Nên cập nhật cookie mới sớm.`,
         color: 16776960, // Yellow
+        fields: [
+            { name: "📊 Status", value: "🟡 Expiring Soon", inline: true },
+            { name: "⏰ Time Left", value: `${daysRemaining.toFixed(1)} days`, inline: true },
+        ],
         timestamp: new Date().toISOString(),
-        footer: { text: "JaiBotX System Monitoring" }
+        footer: { text: "JaiBotX System Monitoring • Cookie Warning" }
     };
 
     try {
@@ -149,8 +165,37 @@ export async function sendCookieWarningNotification(webhookUrl: string, accountN
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ embeds: [embed] })
         });
-        console.log(`⚠️ Sent Expiry Warning to Discord for ${accountName}`);
+        console.log(`⚠️ Sent Cookie Warning to Discord for ${accountName}`);
     } catch (error) {
         console.error("Error sending Discord warning:", error);
+    }
+}
+
+/**
+ * Gửi thông báo khi User chủ động disable/enable account
+ */
+export async function sendAccountDisabledNotification(webhookUrl: string, accountName: string, isDisabled: boolean) {
+    if (!webhookUrl) return;
+
+    const embed = {
+        title: isDisabled ? "⏸️ [INFO] Account Disabled by User" : "▶️ [INFO] Account Re-enabled",
+        description: `**Account:** \`${accountName}\`\n\n**Action:** ${isDisabled ? 'Account has been manually disabled by administrator.' : 'Account has been re-enabled and will resume scraping.'}\n\n---\n\n**Thông tin:** Tài khoản **${accountName}** đã được ${isDisabled ? 'TẮT' : 'BẬT LẠI'} bởi quản trị viên.`,
+        color: isDisabled ? 9807270 : 5763719, // Gray for disabled, Green for enabled
+        fields: [
+            { name: "📊 Status", value: isDisabled ? "⏸️ Disabled by User" : "✅ Active", inline: true },
+        ],
+        timestamp: new Date().toISOString(),
+        footer: { text: "JaiBotX System Monitoring • Manual Action" }
+    };
+
+    try {
+        await fetch(webhookUrl, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ embeds: [embed] })
+        });
+        console.log(`ℹ️ Sent Account ${isDisabled ? 'Disabled' : 'Enabled'} notification for ${accountName}`);
+    } catch (error) {
+        console.error("Error sending Discord notification:", error);
     }
 }
