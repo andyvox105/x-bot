@@ -1,18 +1,24 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { 
-  getAllAccounts, 
-  addAccount, 
-  updateAccount, 
-  deleteAccount, 
+import {
+  getAllAccounts,
+  addAccount,
+  updateAccount,
+  deleteAccount,
   getAccount,
-  getAccountStatus 
+  getAccountStatus,
+  checkDuplicateCookie
 } from '@/lib/multi-account';
 import { Cookie } from '@/lib/cookies';
+import { checkAuth } from '@/lib/auth';
 
 export async function GET() {
+  // Auth check
+  const authError = await checkAuth();
+  if (authError) return authError;
+
   try {
     const accounts = getAllAccounts();
-    
+
     // Không trả về cookies vì lý do bảo mật
     const safeAccounts = accounts.map(acc => ({
       id: acc.id,
@@ -38,6 +44,10 @@ export async function GET() {
 }
 
 export async function POST(request: NextRequest) {
+  // Auth check
+  const authError = await checkAuth();
+  if (authError) return authError;
+
   try {
     const body = await request.json();
     const { name, cookies, dailyLimit } = body;
@@ -81,8 +91,8 @@ export async function POST(request: NextRequest) {
         if (cookie.expirationDate) {
           expires = Math.floor(cookie.expirationDate);
         } else if (cookie.expires) {
-          expires = typeof cookie.expires === 'number' 
-            ? Math.floor(cookie.expires) 
+          expires = typeof cookie.expires === 'number'
+            ? Math.floor(cookie.expires)
             : undefined;
         }
 
@@ -109,6 +119,18 @@ export async function POST(request: NextRequest) {
       ? dailyLimit
       : 50;
 
+    // Check for duplicate cookies
+    const duplicateCheck = checkDuplicateCookie(validCookies);
+    if (duplicateCheck.isDuplicate && duplicateCheck.existingAccount) {
+      return NextResponse.json({
+        success: false,
+        warning: true,
+        message: `Cookie này đã tồn tại trong account "${duplicateCheck.existingAccount.name}". Việc thêm trùng cookie sẽ không tăng được rate limit thực tế.`,
+        existingAccountId: duplicateCheck.existingAccount.id,
+        existingAccountName: duplicateCheck.existingAccount.name,
+      }, { status: 409 });
+    }
+
     const account = addAccount(name || '', validCookies, limit);
 
     return NextResponse.json({
@@ -129,9 +151,13 @@ export async function POST(request: NextRequest) {
 }
 
 export async function PUT(request: NextRequest) {
+  // Auth check
+  const authError = await checkAuth();
+  if (authError) return authError;
+
   try {
     const body = await request.json();
-    const { id, name, enabled, dailyLimit } = body;
+    const { id, name, enabled, dailyLimit, resetScrapeCount } = body;
 
     if (!id) {
       return NextResponse.json(
@@ -140,20 +166,37 @@ export async function PUT(request: NextRequest) {
       );
     }
 
+    const currentAccount = getAccount(id);
+    if (!currentAccount) {
+      return NextResponse.json(
+        { error: 'Không tìm thấy account' },
+        { status: 404 }
+      );
+    }
+
     const updates: any = {};
     if (name !== undefined) updates.name = name;
     if (enabled !== undefined) updates.enabled = enabled;
-    if (dailyLimit !== undefined) {
-      if (dailyLimit < 1 || dailyLimit > 1000) {
-        return NextResponse.json(
-          { error: 'Giới hạn phải từ 1 đến 1000' },
-          { status: 400 }
-        );
+
+    // Handle dailyLimit and resetScrapeCount
+    if (dailyLimit !== undefined || resetScrapeCount) {
+      const newRateLimit = { ...currentAccount.rateLimit };
+
+      if (dailyLimit !== undefined) {
+        if (dailyLimit < 1 || dailyLimit > 1000) {
+          return NextResponse.json(
+            { error: 'Giới hạn phải từ 1 đến 1000' },
+            { status: 400 }
+          );
+        }
+        newRateLimit.dailyLimit = dailyLimit;
       }
-      updates.rateLimit = {
-        ...getAccount(id)?.rateLimit,
-        dailyLimit,
-      };
+
+      if (resetScrapeCount) {
+        newRateLimit.scrapeCount = 0;
+      }
+
+      updates.rateLimit = newRateLimit;
     }
 
     const updated = updateAccount(id, updates);
@@ -171,6 +214,7 @@ export async function PUT(request: NextRequest) {
         name: updated.name,
         enabled: updated.enabled,
         dailyLimit: updated.rateLimit.dailyLimit,
+        scrapeCount: updated.rateLimit.scrapeCount,
       },
     });
   } catch (error: any) {
@@ -182,6 +226,10 @@ export async function PUT(request: NextRequest) {
 }
 
 export async function DELETE(request: NextRequest) {
+  // Auth check
+  const authError = await checkAuth();
+  if (authError) return authError;
+
   try {
     const searchParams = request.nextUrl.searchParams;
     const id = searchParams.get('id');

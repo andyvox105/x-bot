@@ -78,6 +78,33 @@ export function addAccount(name: string, cookies: Cookie[], dailyLimit: number =
   return account;
 }
 
+/**
+ * Check if cookies are duplicated with existing accounts
+ * Returns the account that has matching auth_token, or null if no duplicate
+ */
+export function checkDuplicateCookie(newCookies: Cookie[]): { isDuplicate: boolean; existingAccount?: Account } {
+  const accounts = loadAccounts();
+
+  // Find auth_token in new cookies
+  const newAuthToken = newCookies.find(c => c.name === 'auth_token')?.value;
+  if (!newAuthToken) {
+    return { isDuplicate: false };
+  }
+
+  // Check against existing accounts
+  for (const account of accounts) {
+    const existingAuthToken = account.cookies.find(c => c.name === 'auth_token')?.value;
+    if (existingAuthToken && existingAuthToken === newAuthToken) {
+      return {
+        isDuplicate: true,
+        existingAccount: account
+      };
+    }
+  }
+
+  return { isDuplicate: false };
+}
+
 export function updateAccount(id: string, updates: Partial<Account>): Account | null {
   const accounts = loadAccounts();
   const index = accounts.findIndex(acc => acc.id === id);

@@ -5,9 +5,11 @@ dotenv.config();
 import { XComScraper } from '../lib/xcom-scraper';
 import { dbOperations } from '../lib/database';
 import { selectTopQualityPosts } from '../lib/ai-processor';
-import { sendDiscordNotification } from '../lib/discord';
+import { sendDiscordNotification, sendCookieExpiryNotification } from '../lib/discord';
+import { getAllAccounts } from '../lib/multi-account';
 
 const DISCORD_WEBHOOK_URL = process.env.DISCORD_WEBHOOK_URL || "";
+const DISCORD_ALERT_WEBHOOK_URL = process.env.DISCORD_ALERT_WEBHOOK_URL || DISCORD_WEBHOOK_URL;
 const TOP_POSTS_COUNT = 3; // Number of top quality posts to send to Discord
 
 export async function runPipeline() {
@@ -47,6 +49,25 @@ export async function runPipeline() {
 
         const results = await scraper.scrapeMultipleSearches(configs);
 
+        // ★ CHECK FOR EXPIRED ACCOUNTS AFTER SCRAPING ★
+        const accounts = getAllAccounts();
+        const expiredAccounts = accounts.filter(acc => acc.cookieStatus === 'expired');
+        const alertedAccounts = new Set<string>(); // Track đã gửi alert cho account nào
+
+        if (expiredAccounts.length > 0) {
+            console.log(`\n🔴 ALERT: ${expiredAccounts.length} account(s) have expired cookies!`);
+
+            for (const acc of expiredAccounts) {
+                console.log(`   - ${acc.name}: Cookie expired`);
+
+                // Gửi thông báo Discord Alert (chỉ gửi 1 lần mỗi session, tránh duplicate)
+                if (DISCORD_ALERT_WEBHOOK_URL && !alertedAccounts.has(acc.id)) {
+                    await sendCookieExpiryNotification(DISCORD_ALERT_WEBHOOK_URL, acc.name);
+                    alertedAccounts.add(acc.id);
+                }
+            }
+        }
+
         let totalNewPosts = 0;
         const allScrapedPosts: any[] = [];
 
@@ -69,6 +90,13 @@ export async function runPipeline() {
         }
 
         console.log(`\n✅ Scraping complete! Found ${totalNewPosts} new posts.`);
+
+        // Nếu TẤT CẢ account đều expired và không scrape được gì, dừng lại
+        if (expiredAccounts.length === accounts.length && totalNewPosts === 0) {
+            console.log("\n⛔ All accounts are expired! Cannot proceed with pipeline.");
+            console.log("   Please update cookies in the Settings page.");
+            return;
+        }
 
         // PHASE 2: Get today's eligible posts (not sent today)
         console.log("\n🤖 PHASE 2: AI selecting top quality posts...\n");
@@ -93,25 +121,36 @@ export async function runPipeline() {
         console.log(`\n📤 PHASE 3: Sending top ${topPosts.length} posts to Discord...\n`);
 
         let sentCount = 0;
+        let failedCount = 0;
+
         for (const { post, score, analysis } of topPosts) {
-            console.log(`\n🏆 [${sentCount + 1}/${topPosts.length}] Score: ${score}/100`);
+            console.log(`\n🏆 [${sentCount + failedCount + 1}/${topPosts.length}] Score: ${score}/100`);
             console.log(`   Author: ${post.author}`);
             console.log(`   Content: ${post.content.substring(0, 80)}...`);
 
             if (analysis) {
-                await sendDiscordNotification(DISCORD_WEBHOOK_URL, post, analysis);
-                dbOperations.markDiscordSent(post.post_id);
-                sentCount++;
-                console.log(`   ✅ Sent to Discord!`);
+                const success = await sendDiscordNotification(DISCORD_WEBHOOK_URL, post, analysis);
+
+                if (success) {
+                    dbOperations.markDiscordSent(post.post_id);
+                    sentCount++;
+                    console.log(`   ✅ Sent to Discord!`);
+                } else {
+                    failedCount++;
+                    console.log(`   ❌ Failed to send to Discord!`);
+                }
             }
 
             // Delay between posts
-            if (sentCount < topPosts.length) {
+            if (sentCount + failedCount < topPosts.length) {
                 await new Promise(r => setTimeout(r, 2000));
             }
         }
 
-        console.log(`\n📊 Results: Sent ${sentCount}/${TOP_POSTS_COUNT} top quality posts to Discord.`);
+        console.log(`\n📊 Results: Sent ${sentCount}/${topPosts.length} posts to Discord.`);
+        if (failedCount > 0) {
+            console.log(`⚠️ ${failedCount} post(s) failed to send. Check Discord webhook URL.`);
+        }
 
     } catch (error) {
         console.error("❌ Pipeline Error:", error);

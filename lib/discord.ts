@@ -22,13 +22,13 @@ function truncateText(text: string, maxLength: number): string {
     return text.substring(0, maxLength - 3) + "...";
 }
 
-export async function sendDiscordNotification(webhookUrl: string, post: any, analysis: AIAnalysisResult) {
+export async function sendDiscordNotification(webhookUrl: string, post: any, analysis: AIAnalysisResult): Promise<boolean> {
     if (!webhookUrl) {
         console.error("Discord Webhook URL is missing.");
-        return;
+        return false;
     }
 
-    if (!analysis.isQuality) return;
+    if (!analysis.isQuality) return false;
 
     // Create fields for embed
     const fields: any[] = [
@@ -78,12 +78,12 @@ export async function sendDiscordNotification(webhookUrl: string, post: any, ana
     }
 
     const embed = {
-        title: "🔥 AI News Daily Digest",
+        title: "📰 [FEED] AI Industry Trends & Tech Analytics",
         url: post.url,
         color: 5814783, // Blue-ish
         fields,
         footer: {
-            text: `CraperBot AI • ${new Date().toLocaleString('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh' })}`
+            text: `JaiBotX System • ${new Date().toLocaleString('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh' })}`
         }
     };
 
@@ -98,11 +98,59 @@ export async function sendDiscordNotification(webhookUrl: string, post: any, ana
         });
 
         if (!response.ok) {
-            console.error(`Failed to send Discord notification: ${response.status} ${response.statusText}`);
-        } else {
-            console.log("✅ Discord Notification Sent!");
+            console.error(`❌ Discord Error: ${response.status} ${response.statusText}`);
+            return false;
         }
+
+        return true;
     } catch (error) {
-        console.error("Error sending Discord webhook:", error);
+        console.error("❌ Discord Connection Error:", error);
+        return false;
+    }
+}
+
+export async function sendCookieExpiryNotification(webhookUrl: string, accountName: string) {
+    if (!webhookUrl) return;
+
+    const embed = {
+        title: "🔴 [CRITICAL] Authentication Session Expired",
+        description: `System has detected an authentication failure for account: **${accountName}**.\n\n**Action Required:** Current session is invalid. Please update credentials in the Account Settings dashboard to restore service.\n\n---\n\n**Yêu cầu xử lý:** Phiên đăng nhập của tài khoản **${accountName}** đã hết hạn hoặc không khả dụng. Vui lòng cập nhật Cookie trong mục Cấu hình để khôi phục dịch vụ.`,
+        color: 15548997, // Red
+        timestamp: new Date().toISOString(),
+        footer: { text: "JaiBotX System Monitoring" }
+    };
+
+    try {
+        await fetch(webhookUrl, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ embeds: [embed] })
+        });
+        console.log(`⚠️ Sent Expiry Alert to Discord for ${accountName}`);
+    } catch (error) {
+        console.error("Error sending Discord alert:", error);
+    }
+}
+
+export async function sendCookieWarningNotification(webhookUrl: string, accountName: string, daysRemaining: number) {
+    if (!webhookUrl) return;
+
+    const embed = {
+        title: "🟡 [WARNING] Session Health Advisory",
+        description: `Account credentials for **${accountName}** are approaching expiration.\n\n**Status:** Estimated remaining lifespan: **${daysRemaining.toFixed(1)} days**. Proactive renewal is recommended to avoid service interruption.\n\n---\n\n**Cảnh báo:** Trạng thái đăng nhập của tài khoản **${accountName}** sắp hết hạn.\n**Tình trạng:** Thời gian còn lại dự kiến: **${daysRemaining.toFixed(1)} ngày**.`,
+        color: 16776960, // Yellow
+        timestamp: new Date().toISOString(),
+        footer: { text: "JaiBotX System Monitoring" }
+    };
+
+    try {
+        await fetch(webhookUrl, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ embeds: [embed] })
+        });
+        console.log(`⚠️ Sent Expiry Warning to Discord for ${accountName}`);
+    } catch (error) {
+        console.error("Error sending Discord warning:", error);
     }
 }

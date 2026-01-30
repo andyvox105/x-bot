@@ -55,11 +55,12 @@ export async function PUT(
       );
     }
 
-    dbOperations.updateSearchConfig(id, {
-      keyword: keyword?.trim(),
-      description: description?.trim(),
-      enabled,
-    });
+    const updates: any = {};
+    if (keyword !== undefined) updates.keyword = keyword.trim();
+    if (description !== undefined) updates.description = description.trim();
+    if (enabled !== undefined) updates.enabled = enabled;
+
+    dbOperations.updateSearchConfig(id, updates);
 
     return NextResponse.json({ success: true });
   } catch (error: any) {
