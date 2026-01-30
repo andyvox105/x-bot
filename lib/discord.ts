@@ -92,8 +92,8 @@ export async function sendDiscordNotification(webhookUrl: string, post: any, ana
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
-                embeds: [embed],
-                flags: 4096 // SUPPRESS_NOTIFICATIONS flag - send without notification
+                embeds: [embed]
+                // Removed flags: 4096 to enable normal notifications
             })
         });
 
