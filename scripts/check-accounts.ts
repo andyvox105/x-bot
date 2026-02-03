@@ -9,7 +9,7 @@ const DISCORD_ALERT_WEBHOOK_URL = process.env.DISCORD_ALERT_WEBHOOK_URL || proce
 
 async function checkAccounts() {
     console.log("Checking health of all accounts...");
-    const accounts = getAllAccounts();
+    const accounts = await getAllAccounts();
     const scraper = new XComScraper();
     await scraper.init();
 
@@ -61,7 +61,11 @@ async function checkAccounts() {
             const posts = await scraper.searchPosts('bitcoin min_faves:100', 5, acc);
 
             // Re-check account status to see if it was marked expired during scrape
-            const freshAccount = getAllAccounts().find(a => a.id === acc.id);
+            // Note: getAllAccounts is async, so we use find on the freshly fetched list if we want strictness,
+            // or just fetch the specific account if we had getAccount(id)
+            const allAccounts = await getAllAccounts();
+            const freshAccount = allAccounts.find(a => a.id === acc.id);
+
             if (freshAccount && freshAccount.cookieStatus === 'expired') {
                 throw new Error("Cookie expired detected during scrape (Login required)");
             }
@@ -92,3 +96,4 @@ async function checkAccounts() {
 }
 
 checkAccounts();
+

@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server';
 import { dbOperations, ScrapedPost } from '@/lib/database';
-import { getAllAccounts } from '@/lib/multi-account';
+import { getAllAccounts, Account } from '@/lib/multi-account';
 import { checkAuth } from '@/lib/auth';
 
 export async function GET() {
@@ -10,8 +10,8 @@ export async function GET() {
 
     try {
         const today = new Date().toISOString().split('T')[0];
-        const allPosts = dbOperations.getScrapedPosts(undefined, 10000);
-        const accounts = getAllAccounts();
+        const allPosts = await dbOperations.getScrapedPosts(undefined, 10000);
+        const accounts = await getAllAccounts();
 
         // Count posts scraped today
         const postsToday = allPosts.filter((post: ScrapedPost) => {
@@ -27,13 +27,13 @@ export async function GET() {
         }).length;
 
         // Calculate total rate limit usage
-        const totalScrapeCount = accounts.reduce((sum, acc) => sum + acc.rateLimit.scrapeCount, 0);
-        const totalDailyLimit = accounts.reduce((sum, acc) => sum + acc.rateLimit.dailyLimit, 0);
+        const totalScrapeCount = accounts.reduce((sum: number, acc: Account) => sum + (acc.rateLimit?.scrapeCount || 0), 0);
+        const totalDailyLimit = accounts.reduce((sum: number, acc: Account) => sum + (acc.rateLimit?.dailyLimit || 0), 0);
         const totalRemaining = totalDailyLimit - totalScrapeCount;
 
         // Account stats
-        const enabledAccounts = accounts.filter(acc => acc.enabled).length;
-        const expiredAccounts = accounts.filter(acc => acc.cookieStatus === 'expired').length;
+        const enabledAccounts = accounts.filter((acc: Account) => acc.enabled).length;
+        const expiredAccounts = accounts.filter((acc: Account) => acc.cookieStatus === 'expired').length;
 
         return NextResponse.json({
             today,

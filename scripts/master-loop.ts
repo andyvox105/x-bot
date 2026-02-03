@@ -25,7 +25,8 @@ async function scrapePosts(): Promise<number> {
     await scraper.init();
 
     try {
-        const configs = dbOperations.getAllSearchConfigs().filter(c => c.enabled);
+        const allConfigs = await dbOperations.getAllSearchConfigs();
+        const configs = allConfigs.filter(c => c.enabled);
         console.log(`📋 Processing ${configs.length} search configurations.`);
 
         const results = await scraper.scrapeMultipleSearches(configs);
@@ -35,14 +36,14 @@ async function scrapePosts(): Promise<number> {
             console.log(`🔍 Config ID ${configId}: Found ${posts.length} posts.`);
 
             for (const post of posts) {
-                dbOperations.saveScrapedPost({
+                await dbOperations.saveScrapedPost({
                     search_config_id: configId,
                     post_id: post.postId,
                     author: post.author,
                     content: post.content,
                     timestamp: post.timestamp,
                     url: post.url,
-                    metrics: post.metrics,
+                    metrics: post.metrics, // This matches optional metrics in interface
                 });
                 totalNewPosts++;
             }
@@ -63,7 +64,7 @@ async function selectAndSendTopPosts(): Promise<void> {
     console.log("🤖 Selecting top quality posts with AI...");
 
     // Get today's eligible posts (not sent today)
-    const eligiblePosts = dbOperations.getTodayEligiblePosts();
+    const eligiblePosts = await dbOperations.getTodayEligiblePosts();
     console.log(`📋 Found ${eligiblePosts.length} eligible posts for today.`);
 
     if (eligiblePosts.length === 0) {
@@ -88,7 +89,7 @@ async function selectAndSendTopPosts(): Promise<void> {
 
         if (analysis) {
             await sendDiscordNotification(DISCORD_WEBHOOK_URL, post, analysis);
-            dbOperations.markDiscordSent(post.post_id);
+            await dbOperations.markDiscordSent(post.post_id);
             sentCount++;
             console.log(`   ✅ Sent to Discord!`);
         }
@@ -193,18 +194,18 @@ async function startMasterLoop() {
 
             // Clean up old posts at start of day (> 3 days, not sent to Discord)
             console.log("\n🧹 Cleaning up old posts...");
-            const cleanup = dbOperations.cleanupOldPosts(3);
+            const cleanup = await dbOperations.cleanupOldPosts(3);
             if (cleanup.deleted === 0) {
                 console.log("   ✅ No old posts to clean.");
             }
-            const stats = dbOperations.getStats();
+            const stats = await dbOperations.getStats();
             console.log(`📈 Stats: ${stats.total} total | ${stats.sent} sent | ${stats.pending} pending | ${stats.oldUnsent} expired`);
         }
 
         console.log(`\n🕒 Current time: ${vnNow}`);
 
         // Count eligible posts for today
-        const eligibleCount = dbOperations.countTodayEligiblePosts();
+        const eligibleCount = await dbOperations.countTodayEligiblePosts();
         console.log(`📊 Eligible posts for today: ${eligibleCount}`);
 
         // PHASE 1: Scrape according to schedule (if not enough posts or scrape time)
@@ -217,13 +218,13 @@ async function startMasterLoop() {
             await scrapePosts();
 
             // Update eligible count
-            const newEligibleCount = dbOperations.countTodayEligiblePosts();
+            const newEligibleCount = await dbOperations.countTodayEligiblePosts();
             console.log(`📊 Eligible posts after scraping: ${newEligibleCount}`);
         }
 
         // PHASE 2: Post at scheduled time (translate + send only, NO additional scraping)
         if (!postedToday && (isPostTime() || isPastPostTime())) {
-            const finalEligibleCount = dbOperations.countTodayEligiblePosts();
+            const finalEligibleCount = await dbOperations.countTodayEligiblePosts();
 
             if (finalEligibleCount >= TOP_POSTS_COUNT) {
                 console.log("\n📤 PHASE 2: AI selecting & sending to Discord...");

@@ -208,24 +208,53 @@ export default function SettingsPage() {
 
 function AccountRow({ account, onToggle, onDelete, onReset }: any) {
   const remaining = account.rateLimit.dailyLimit - account.rateLimit.scrapeCount;
+
+  // Determine status badge
+  const getStatusBadge = () => {
+    // Cookie Error takes priority
+    if (account.cookieStatus === 'expired') {
+      return (
+        <span className="badge badge-danger" style={{ fontSize: '11px', display: 'flex', alignItems: 'center', gap: '4px' }}>
+          🔴 Cookie Error
+        </span>
+      );
+    }
+
+    // User disabled
+    if (!account.enabled) {
+      return (
+        <span className="badge" style={{ fontSize: '11px', backgroundColor: '#9ca3af', color: 'white', display: 'flex', alignItems: 'center', gap: '4px' }}>
+          ⏸️ Disabled
+        </span>
+      );
+    }
+
+    // Active & working
+    return (
+      <span className="badge badge-success" style={{ fontSize: '11px', display: 'flex', alignItems: 'center', gap: '4px' }}>
+        ✅ Active
+      </span>
+    );
+  };
+
   return (
     <div style={{
       padding: '16px',
-      border: '1px solid var(--border)',
+      border: account.cookieStatus === 'expired' ? '2px solid var(--danger)' : '1px solid var(--border)',
       borderRadius: 'var(--radius-md)',
-      backgroundColor: account.enabled ? 'white' : '#f9fafb',
+      backgroundColor: account.cookieStatus === 'expired' ? '#fef2f2' : (account.enabled ? 'white' : '#f9fafb'),
       display: 'flex',
       justifyContent: 'space-between',
       alignItems: 'center'
     }}>
       <div>
         <div style={{ display: 'flex', alignItems: 'center', gap: '12px', marginBottom: '4px' }}>
-          <strong style={{ fontSize: '15px', color: account.enabled ? 'var(--text-main)' : 'var(--text-muted)' }}>{account.name}</strong>
-          <span className={`badge ${account.enabled ? 'badge-success' : 'badge-danger'}`} style={{ fontSize: '11px' }}>
-            {account.enabled ? 'Active' : 'Disabled'}
-          </span>
+          <strong style={{ fontSize: '15px', color: account.enabled && account.cookieStatus !== 'expired' ? 'var(--text-main)' : 'var(--text-muted)' }}>
+            {account.name}
+          </strong>
+          {getStatusBadge()}
         </div>
-        <div style={{ fontSize: '13px', color: 'var(--text-secondary)', display: 'flex', gap: '8px', alignItems: 'center' }}>
+        <div style={{ fontSize: '13px', color: 'var(--text-secondary)', display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
           <span>{account.cookieCount} cookies</span>
           <span>•</span>
           <span style={{ color: remaining > 0 ? 'var(--success)' : 'var(--danger)', fontWeight: 500 }}>
@@ -236,6 +265,11 @@ function AccountRow({ account, onToggle, onDelete, onReset }: any) {
             (Reset)
           </button>
         </div>
+        {account.cookieStatus === 'expired' && account.cookieStatusMessage && (
+          <div style={{ fontSize: '12px', color: 'var(--danger)', marginTop: '6px', fontStyle: 'italic' }}>
+            ⚠️ {account.cookieStatusMessage}
+          </div>
+        )}
       </div>
       <div style={{ display: 'flex', gap: '8px' }}>
         <button
@@ -273,3 +307,4 @@ function AccountRow({ account, onToggle, onDelete, onReset }: any) {
     </div>
   );
 }
+

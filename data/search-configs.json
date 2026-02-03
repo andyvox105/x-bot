@@ -208,5 +208,19 @@
     "id": 46,
     "created_at": "2026-01-28T15:01:07.820Z",
     "updated_at": "2026-01-30T06:45:47.391Z"
+  },
+  {
+    "language": "en",
+    "verified_only": true,
+    "time_window_hours": 168,
+    "min_faves": 1000,
+    "min_retweets": 200,
+    "min_replies": 100,
+    "keyword": "moltbook",
+    "description": "",
+    "enabled": true,
+    "id": 47,
+    "created_at": "2026-02-03T06:47:23.487Z",
+    "updated_at": "2026-02-03T06:47:23.487Z"
   }
 ]

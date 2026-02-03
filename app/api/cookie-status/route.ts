@@ -4,8 +4,8 @@ import { getCookieStatusSummary, getExpiredAccounts } from '@/lib/multi-account'
 // GET /api/cookie-status - Lấy trạng thái cookie của tất cả accounts
 export async function GET() {
     try {
-        const summary = getCookieStatusSummary();
-        const expiredAccounts = getExpiredAccounts();
+        const summary = await getCookieStatusSummary();
+        const expiredAccounts = await getExpiredAccounts();
 
         return NextResponse.json({
             ...summary,
@@ -13,7 +13,7 @@ export async function GET() {
                 id: acc.id,
                 name: acc.name,
                 message: acc.cookieStatusMessage,
-                lastChecked: acc.cookieStatusLastChecked,
+                lastChecked: acc.cookieStatusLastChecked || (acc as any).cookieStatusLastChecked || '', // Handle property missing type error if any
             })),
             hasAlert: summary.expired > 0,
             alertMessage: summary.expired > 0
@@ -25,3 +25,4 @@ export async function GET() {
         return NextResponse.json({ error: error.message }, { status: 500 });
     }
 }
+

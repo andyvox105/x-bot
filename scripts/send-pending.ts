@@ -65,7 +65,7 @@ async function sendPendingPosts() {
         return;
     }
 
-    const pendingPosts = dbOperations.getPendingDiscordPosts();
+    const pendingPosts = await dbOperations.getPendingDiscordPosts();
     console.log(`📋 Found ${pendingPosts.length} posts not sent to Discord.`);
     console.log(`⏱️  Estimated time: ~${Math.ceil(pendingPosts.length * DELAY_BETWEEN_POSTS_MS / 60000)} minutes\n`);
 
@@ -97,7 +97,7 @@ async function sendPendingPosts() {
             }, analysis);
 
             // Mark as sent
-            dbOperations.markDiscordSent(post.post_id);
+            await dbOperations.markDiscordSent(post.post_id);
             sentCount++;
             console.log(`✅ Sent!`);
 

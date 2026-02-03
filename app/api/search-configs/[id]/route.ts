@@ -6,15 +6,15 @@ export async function GET(
   { params }: { params: { id: string } }
 ) {
   try {
-    const id = parseInt(params.id);
-    if (isNaN(id)) {
+    const id = params.id;
+    if (!id) {
       return NextResponse.json(
         { error: 'ID không hợp lệ' },
         { status: 400 }
       );
     }
 
-    const config = dbOperations.getSearchConfig(id);
+    const config = await dbOperations.getSearchConfig(id);
     if (!config) {
       return NextResponse.json(
         { error: 'Không tìm thấy cấu hình' },
@@ -36,8 +36,8 @@ export async function PUT(
   { params }: { params: { id: string } }
 ) {
   try {
-    const id = parseInt(params.id);
-    if (isNaN(id)) {
+    const id = params.id;
+    if (!id) {
       return NextResponse.json(
         { error: 'ID không hợp lệ' },
         { status: 400 }
@@ -47,7 +47,7 @@ export async function PUT(
     const body = await request.json();
     const { keyword, description, enabled } = body;
 
-    const existingConfig = dbOperations.getSearchConfig(id);
+    const existingConfig = await dbOperations.getSearchConfig(id);
     if (!existingConfig) {
       return NextResponse.json(
         { error: 'Không tìm thấy cấu hình' },
@@ -60,7 +60,7 @@ export async function PUT(
     if (description !== undefined) updates.description = description.trim();
     if (enabled !== undefined) updates.enabled = enabled;
 
-    dbOperations.updateSearchConfig(id, updates);
+    await dbOperations.updateSearchConfig(id, updates);
 
     return NextResponse.json({ success: true });
   } catch (error: any) {
@@ -76,15 +76,15 @@ export async function DELETE(
   { params }: { params: { id: string } }
 ) {
   try {
-    const id = parseInt(params.id);
-    if (isNaN(id)) {
+    const id = params.id;
+    if (!id) {
       return NextResponse.json(
         { error: 'ID không hợp lệ' },
         { status: 400 }
       );
     }
 
-    const existingConfig = dbOperations.getSearchConfig(id);
+    const existingConfig = await dbOperations.getSearchConfig(id);
     if (!existingConfig) {
       return NextResponse.json(
         { error: 'Không tìm thấy cấu hình' },
@@ -92,7 +92,7 @@ export async function DELETE(
       );
     }
 
-    dbOperations.deleteSearchConfig(id);
+    await dbOperations.deleteSearchConfig(id);
     return NextResponse.json({ success: true });
   } catch (error: any) {
     return NextResponse.json(
@@ -101,3 +101,4 @@ export async function DELETE(
     );
   }
 }
+
