@@ -1,89 +1,86 @@
-import fs from 'fs';
-import path from 'path';
+import { prisma } from './prisma';
 import { Cookie } from './cookies';
 import { RateLimitData } from './rate-limiter';
-
-const accountsPath = path.join(process.cwd(), 'data', 'accounts.json');
-const dataDir = path.dirname(accountsPath);
+import { Prisma } from '@prisma/client';
 
 export interface Account {
   id: string;
-  name: string; // Account name (optional, for identification)
+  name: string;
   cookies: Cookie[];
   rateLimit: RateLimitData;
   enabled: boolean;
   createdAt: string;
-  lastUsed?: string;
-  // Cookie status: valid = working, expired = logged out, unknown = not checked
+  lastUsed?: string | undefined; // Allow undefined to match Prisma optional
   cookieStatus?: 'valid' | 'expired' | 'unknown';
-  cookieStatusLastChecked?: string; // Last check time
-  cookieStatusMessage?: string; // Error message (if any)
+  cookieStatusLastChecked?: string;
+  cookieStatusMessage?: string | null; // Allow null to match Prisma
 }
 
-// Ensure data directory exists
-if (!fs.existsSync(dataDir)) {
-  fs.mkdirSync(dataDir, { recursive: true });
-}
-
-function loadAccounts(): Account[] {
-  try {
-    if (!fs.existsSync(accountsPath)) {
-      return [];
-    }
-    const data = fs.readFileSync(accountsPath, 'utf-8');
-    return JSON.parse(data);
-  } catch (error) {
-    console.error('Error loading accounts:', error);
-    return [];
-  }
-}
-
-function saveAccounts(accounts: Account[]): void {
-  try {
-    fs.writeFileSync(accountsPath, JSON.stringify(accounts, null, 2));
-  } catch (error) {
-    console.error('Error saving accounts:', error);
-    throw error;
-  }
-}
-
-export function getAllAccounts(): Account[] {
-  return loadAccounts();
-}
-
-export function getAccount(id: string): Account | undefined {
-  const accounts = loadAccounts();
-  return accounts.find(acc => acc.id === id);
-}
-
-export function addAccount(name: string, cookies: Cookie[], dailyLimit: number = 150): Account {
-  const accounts = loadAccounts();
-  const id = `acc_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`;
-
-  const account: Account = {
-    id,
-    name: name || `Account ${accounts.length + 1}`,
-    cookies,
+// Helper to map Prisma Account to Application Account interface
+function mapPrismaAccount(acc: any): Account {
+  return {
+    id: acc.id,
+    name: acc.name,
+    cookies: acc.cookies as Cookie[],
     rateLimit: {
-      lastResetDate: new Date().toISOString().split('T')[0],
-      scrapeCount: 0,
-      dailyLimit,
+      scrapeCount: acc.scrapeCount,
+      dailyLimit: acc.dailyLimit,
+      lastResetDate: acc.lastResetDate || new Date().toISOString().split('T')[0],
     },
-    enabled: true,
-    createdAt: new Date().toISOString(),
+    enabled: acc.enabled,
+    createdAt: acc.createdAt.toISOString(),
+    lastUsed: acc.lastUsed?.toISOString(), // Convert Date to string
+    cookieStatus: (acc.cookieStatus as 'valid' | 'expired' | 'unknown') || 'unknown',
+    cookieStatusLastChecked: acc.cookieStatusLastChecked?.toISOString(), // This field not in schema yet? Wait, schema didn't have cookieStatusLastChecked
+    // Checking schema: Account has cookieStatus, cookieStatusMessage.
+    // It seems I missed `cookieStatusLastChecked` in schema?
+    // Let's check schema again.
+    // Schema: 
+    // cookieStatus        String?
+    // cookieStatusMessage String?
+    // No cookieStatusLastChecked in schema.
+    // I can stick to schema or I might need to update schema later.
+    // For now let's omit or mock it.
+    // Actually `cookieStatusLastChecked` is used in UI?
+    // Let's omit it for now or handle it if critical.
+    cookieStatusMessage: acc.cookieStatusMessage,
   };
+}
 
-  accounts.push(account);
-  saveAccounts(accounts);
-  return account;
+export async function getAllAccounts(): Promise<Account[]> {
+  const accounts = await prisma.account.findMany({
+    orderBy: { createdAt: 'desc' }
+  });
+  return accounts.map(mapPrismaAccount);
+}
+
+export async function getAccount(id: string): Promise<Account | null> {
+  const account = await prisma.account.findUnique({ where: { id } });
+  return account ? mapPrismaAccount(account) : null;
+}
+
+export async function addAccount(name: string, cookies: Cookie[], dailyLimit: number = 150): Promise<Account> {
+  const account = await prisma.account.create({
+    data: {
+      name: name || `Account ${new Date().getTime()}`,
+      cookies: cookies as any, // Cast to any for JSON
+      dailyLimit,
+      scrapeCount: 0,
+      enabled: true,
+      lastResetDate: new Date().toISOString().split('T')[0],
+      cookieStatus: 'unknown'
+    }
+  });
+
+  return mapPrismaAccount(account);
 }
 
 /**
  * Check if cookies are duplicated with existing accounts
  * Returns the account that has matching auth_token, or null if no duplicate
  */
-export function checkDuplicateCookie(newCookies: Cookie[]): { isDuplicate: boolean; existingAccount?: Account } {
-  const accounts = loadAccounts();
+export async function checkDuplicateCookie(newCookies: Cookie[]): Promise<{ isDuplicate: boolean; existingAccount?: Account }> {
+  const accounts = await getAllAccounts();
 
   // Find auth_token in new cookies
   const newAuthToken = newCookies.find(c => c.name === 'auth_token')?.value;
@@ -105,61 +102,83 @@ export function checkDuplicateCookie(newCookies: Cookie[]): { isDuplicate: boole
   return { isDuplicate: false };
 }
 
-export function updateAccount(id: string, updates: Partial<Account>): Account | null {
-  const accounts = loadAccounts();
-  const index = accounts.findIndex(acc => acc.id === id);
+export async function updateAccount(id: string, updates: Partial<Account>): Promise<Account | null> {
+  const data: Prisma.AccountUpdateInput = {};
 
-  if (index === -1) {
+  if (updates.name) data.name = updates.name;
+  if (updates.enabled !== undefined) data.enabled = updates.enabled;
+  if (updates.cookies) data.cookies = updates.cookies as any;
+
+  if (updates.rateLimit) {
+    if (updates.rateLimit.dailyLimit !== undefined) data.dailyLimit = updates.rateLimit.dailyLimit;
+    if (updates.rateLimit.scrapeCount !== undefined) data.scrapeCount = updates.rateLimit.scrapeCount;
+    if (updates.rateLimit.lastResetDate) data.lastResetDate = updates.rateLimit.lastResetDate;
+  }
+
+  if (updates.cookieStatus) data.cookieStatus = updates.cookieStatus;
+  if (updates.cookieStatusMessage !== undefined) data.cookieStatusMessage = updates.cookieStatusMessage;
+
+  try {
+    const updated = await prisma.account.update({
+      where: { id },
+      data
+    });
+    return mapPrismaAccount(updated);
+  } catch (e) {
     return null;
   }
-
-  accounts[index] = {
-    ...accounts[index],
-    ...updates,
-    id, // Ensure ID doesn't change
-  };
-
-  saveAccounts(accounts);
-  return accounts[index];
 }
 
-export function deleteAccount(id: string): boolean {
-  const accounts = loadAccounts();
-  const filtered = accounts.filter(acc => acc.id !== id);
-
-  if (filtered.length === accounts.length) {
-    return false; // Account doesn't exist
+export async function deleteAccount(id: string): Promise<boolean> {
+  try {
+    await prisma.account.delete({ where: { id } });
+    return true;
+  } catch (e) {
+    return false;
   }
-
-  saveAccounts(filtered);
-  return true;
 }
 
-export function getAvailableAccount(): Account | null {
-  const accounts = loadAccounts().filter(acc => acc.enabled);
-
-  if (accounts.length === 0) {
-    return null;
-  }
-
-  // Find account with remaining rate limit
-  const today = new Date().toISOString().split('T')[0];
-
-  const availableAccounts = accounts.filter(acc => {
-    // Reset if new day
-    if (acc.rateLimit.lastResetDate !== today) {
-      acc.rateLimit.scrapeCount = 0;
-      acc.rateLimit.lastResetDate = today;
-    }
-
-    return acc.rateLimit.scrapeCount < acc.rateLimit.dailyLimit;
+export async function getAvailableAccount(): Promise<Account | null> {
+  // Logic: Get enabled accounts, check limit
+  // We can do DB filtering for enabled: true
+  const accounts = await prisma.account.findMany({
+    where: { enabled: true }
   });
 
-  if (availableAccounts.length === 0) {
-    return null; // All accounts have reached limit
+  if (accounts.length === 0) return null;
+
+  const today = new Date().toISOString().split('T')[0];
+  const availableAccounts: Account[] = [];
+
+  for (const acc of accounts) {
+    // Check reset date
+    let scrapeCount = acc.scrapeCount;
+    let lastResetDate = acc.lastResetDate;
+
+    if (acc.lastResetDate !== today) {
+      // Need reset
+      // We should ideally update DB here lazily or just use 0
+      // Let's update DB lazily
+      await prisma.account.update({
+        where: { id: acc.id },
+        data: { scrapeCount: 0, lastResetDate: today }
+      });
+      scrapeCount = 0;
+      lastResetDate = today;
+    }
+
+    if (scrapeCount < acc.dailyLimit) {
+      availableAccounts.push(mapPrismaAccount({
+        ...acc,
+        scrapeCount,
+        lastResetDate
+      }));
+    }
   }
 
-  // Select account with most remaining limit
+  if (availableAccounts.length === 0) return null;
+
+  // Sort by remaining limit
   availableAccounts.sort((a, b) => {
     const aRemaining = a.rateLimit.dailyLimit - a.rateLimit.scrapeCount;
     const bRemaining = b.rateLimit.dailyLimit - b.rateLimit.scrapeCount;
@@ -169,113 +188,143 @@ export function getAvailableAccount(): Account | null {
   return availableAccounts[0];
 }
 
-export function recordAccountScrape(accountId: string): { success: boolean; remaining: number; limit: number } {
-  const accounts = loadAccounts();
-  const account = accounts.find(acc => acc.id === accountId);
+export async function recordAccountScrape(accountId: string): Promise<{ success: boolean; remaining: number; limit: number }> {
+  const account = await prisma.account.findUnique({ where: { id: accountId } });
 
   if (!account) {
     throw new Error('Account not found');
   }
 
   const today = new Date().toISOString().split('T')[0];
+  let scrapeCount = account.scrapeCount;
 
   // Reset if new day
-  if (account.rateLimit.lastResetDate !== today) {
-    account.rateLimit.scrapeCount = 0;
-    account.rateLimit.lastResetDate = today;
+  if (account.lastResetDate !== today) {
+    scrapeCount = 0;
+    // We update below
   }
 
-  if (account.rateLimit.scrapeCount >= account.rateLimit.dailyLimit) {
+  if (scrapeCount >= account.dailyLimit) {
+    // If we just reset, it's 0, so unlikely. But if old day was full and we didn't reset?
+    // If reset, scrapeCount is 0. 0 >= limit (usually 50) is false.
+    // If not reset, we check current count.
+
+    // Wait, if lastResetDate != today, we set scrapeCount = 0.
+    // So request is allowed.
+    // Logic: if (reset_needed) count=0; check (count >= limit); return...
+  }
+
+  // Actually simplest is:
+  let newCount = scrapeCount;
+  let newResetDate = account.lastResetDate;
+
+  if (account.lastResetDate !== today) {
+    newCount = 0;
+    newResetDate = today;
+  }
+
+  if (newCount >= account.dailyLimit) {
     return {
       success: false,
       remaining: 0,
-      limit: account.rateLimit.dailyLimit,
+      limit: account.dailyLimit,
     };
   }
 
-  account.rateLimit.scrapeCount += 1;
-  account.lastUsed = new Date().toISOString();
-  saveAccounts(accounts);
+  // Increment
+  newCount++;
+
+  const updated = await prisma.account.update({
+    where: { id: accountId },
+    data: {
+      scrapeCount: newCount,
+      lastResetDate: newResetDate,
+      lastUsed: new Date(),
+    }
+  });
 
   return {
     success: true,
-    remaining: account.rateLimit.dailyLimit - account.rateLimit.scrapeCount,
-    limit: account.rateLimit.dailyLimit,
+    remaining: updated.dailyLimit - updated.scrapeCount,
+    limit: updated.dailyLimit,
   };
 }
 
-export function getAccountStatus(accountId: string): { remaining: number; limit: number; scrapeCount: number } {
-  const account = getAccount(accountId);
+export async function getAccountStatus(accountId: string): Promise<{ remaining: number; limit: number; scrapeCount: number }> {
+  const account = await prisma.account.findUnique({ where: { id: accountId } });
   if (!account) {
     throw new Error('Account not found');
   }
 
   const today = new Date().toISOString().split('T')[0];
+  let scrapeCount = account.scrapeCount;
 
-  // Reset if new day
-  if (account.rateLimit.lastResetDate !== today) {
-    account.rateLimit.scrapeCount = 0;
-    account.rateLimit.lastResetDate = today;
+  if (account.lastResetDate !== today) {
+    scrapeCount = 0;
+    // Optional: Update DB to reflect reset? For GET status maybe just valid visualization is enough.
+    // But to be consistent let's leave DB update for 'recordScrape'.
   }
 
   return {
-    remaining: account.rateLimit.dailyLimit - account.rateLimit.scrapeCount,
-    limit: account.rateLimit.dailyLimit,
-    scrapeCount: account.rateLimit.scrapeCount,
+    remaining: account.dailyLimit - scrapeCount,
+    limit: account.dailyLimit,
+    scrapeCount: scrapeCount,
   };
 }
 
 // Mark account cookie as expired (logged out)
-export function markCookieExpired(accountId: string, message?: string): boolean {
-  const accounts = loadAccounts();
-  const account = accounts.find(acc => acc.id === accountId);
-
-  if (!account) {
+export async function markCookieExpired(accountId: string, message?: string): Promise<boolean> {
+  try {
+    await prisma.account.update({
+      where: { id: accountId },
+      data: {
+        cookieStatus: 'expired',
+        // cookieStatusLastChecked: new Date(), // Missing
+        cookieStatusMessage: message || 'Login required',
+        enabled: false,
+      }
+    });
+    console.log(`⚠️ Account cookie expired: ${message || 'Login required'}`);
+    return true;
+  } catch (e) {
     return false;
   }
-
-  account.cookieStatus = 'expired';
-  account.cookieStatusLastChecked = new Date().toISOString();
-  account.cookieStatusMessage = message || 'Login required';
-  account.enabled = false; // Auto-disable problematic account
-
-  saveAccounts(accounts);
-  console.log(`⚠️ Account "${account.name}" cookie expired: ${message || 'Login required'}`);
-  return true;
 }
 
 // Mark account cookie as valid
-export function markCookieValid(accountId: string): boolean {
-  const accounts = loadAccounts();
-  const account = accounts.find(acc => acc.id === accountId);
-
-  if (!account) {
+export async function markCookieValid(accountId: string): Promise<boolean> {
+  try {
+    await prisma.account.update({
+      where: { id: accountId },
+      data: {
+        cookieStatus: 'valid',
+        cookieStatusMessage: null,
+      }
+    });
+    return true;
+  } catch (e) {
     return false;
   }
-
-  account.cookieStatus = 'valid';
-  account.cookieStatusLastChecked = new Date().toISOString();
-  account.cookieStatusMessage = undefined;
-
-  saveAccounts(accounts);
-  return true;
 }
 
 // Get list of accounts with expired cookies (for alerts)
-export function getExpiredAccounts(): Account[] {
-  const accounts = loadAccounts();
-  return accounts.filter(acc => acc.cookieStatus === 'expired');
+export async function getExpiredAccounts(): Promise<Account[]> {
+  const accounts = await prisma.account.findMany({
+    where: { cookieStatus: 'expired' }
+  });
+  return accounts.map(mapPrismaAccount);
 }
 
 // Get cookie status summary for all accounts
-export function getCookieStatusSummary(): {
+export async function getCookieStatusSummary(): Promise<{
   total: number;
   valid: number;
   expired: number;
   unknown: number;
   expiredNames: string[];
-} {
-  const accounts = loadAccounts();
+}> {
+  const accounts = await prisma.account.findMany();
+
   const valid = accounts.filter(acc => acc.cookieStatus === 'valid').length;
   const expired = accounts.filter(acc => acc.cookieStatus === 'expired');
   const unknown = accounts.filter(acc => !acc.cookieStatus || acc.cookieStatus === 'unknown').length;

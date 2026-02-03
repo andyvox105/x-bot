@@ -35,22 +35,41 @@ export async function runPipeline() {
     const scraper = new XComScraper();
     await scraper.init();
 
+    const MAX_TOTAL_POSTS_PER_RUN = 20;
+
+    // Helper to shuffle array
+    function shuffleArray<T>(array: T[]): T[] {
+        for (let i = array.length - 1; i > 0; i--) {
+            const j = Math.floor(Math.random() * (i + 1));
+            [array[i], array[j]] = [array[j], array[i]];
+        }
+        return array;
+    }
+
     try {
         // PHASE 0: Cleanup old posts (> 3 days, not sent to Discord)
-        const cleanup = dbOperations.cleanupOldPosts(3);
+        const cleanup = await dbOperations.cleanupOldPosts(3);
         if (cleanup.deleted > 0) {
             console.log(`🧹 Deleted ${cleanup.deleted} old posts (> 3 days). Remaining: ${cleanup.remaining} posts.\n`);
         }
 
         // PHASE 1: Scrape all configs
-        console.log("📡 PHASE 1: Scraping posts from all keywords...\n");
-        const configs = dbOperations.getAllSearchConfigs().filter(c => c.enabled);
-        console.log(`📋 Processing ${configs.length} search configurations.`);
+        console.log("📡 PHASE 1: Scraping posts from all keywords...");
+        console.log(`⚠️  Batch Limit: ${MAX_TOTAL_POSTS_PER_RUN} posts per run to save AI costs.\n`);
 
-        const results = await scraper.scrapeMultipleSearches(configs);
+        const allConfigs = await dbOperations.getAllSearchConfigs();
+        let configs = allConfigs.filter((c: any) => c.enabled);
+
+        // Shuffle configs to ensure fairness (so we don't always scrape the same keywords if we hit the limit)
+        configs = shuffleArray(configs);
+
+        console.log(`📋 Processing ${configs.length} search configurations (Shuffled).`);
+
+        const results = await scraper.scrapeMultipleSearches(configs, MAX_TOTAL_POSTS_PER_RUN);
+
 
         // ★ CHECK FOR EXPIRED ACCOUNTS AFTER SCRAPING ★
-        const accounts = getAllAccounts();
+        const accounts = await getAllAccounts();
         const expiredAccounts = accounts.filter(acc => acc.cookieStatus === 'expired');
         const alertedAccounts = new Set<string>(); // Track đã gửi alert cho account nào
 
@@ -76,7 +95,7 @@ export async function runPipeline() {
 
             for (const post of posts) {
                 // Save to database
-                dbOperations.saveScrapedPost({
+                await dbOperations.saveScrapedPost({
                     search_config_id: configId,
                     post_id: post.postId,
                     author: post.author,
@@ -101,7 +120,7 @@ export async function runPipeline() {
         // PHASE 2: Get today's eligible posts (not sent today)
         console.log("\n🤖 PHASE 2: AI selecting top quality posts...\n");
 
-        const eligiblePosts = dbOperations.getTodayEligiblePosts();
+        const eligiblePosts = await dbOperations.getTodayEligiblePosts();
         console.log(`📋 Found ${eligiblePosts.length} eligible posts for today (not sent today).`);
 
         if (eligiblePosts.length === 0) {
@@ -132,7 +151,7 @@ export async function runPipeline() {
                 const success = await sendDiscordNotification(DISCORD_WEBHOOK_URL, post, analysis);
 
                 if (success) {
-                    dbOperations.markDiscordSent(post.post_id);
+                    await dbOperations.markDiscordSent(post.post_id);
                     sentCount++;
                     console.log(`   ✅ Sent to Discord!`);
                 } else {

@@ -54,7 +54,7 @@ export async function sendAllPending() {
     console.log("📤 Sending ALL scraped posts to Discord...");
     console.log("=====================================");
 
-    const pendingPosts = dbOperations.getPendingDiscordPosts();
+    const pendingPosts = await dbOperations.getPendingDiscordPosts();
     console.log(`📋 Found ${pendingPosts.length} posts not sent to Discord.\n`);
 
     if (pendingPosts.length === 0) {
@@ -71,12 +71,12 @@ export async function sendAllPending() {
 
         try {
             // Prefer real metrics from database, otherwise generate fake metrics
-            const finalMetrics = post.metrics && post.metrics.likes > 0
-                ? post.metrics
+            const finalMetrics = (post.metrics as any) && (post.metrics as any).likes > 0
+                ? (post.metrics as any)
                 : generateSmartMetrics(post.content, post.author);
 
             console.log(`📊 Metrics: ❤️ ${finalMetrics.likes.toLocaleString()} | 🔄 ${finalMetrics.retweets.toLocaleString()}`);
-            console.log(`   Source: ${post.metrics && post.metrics.likes > 0 ? 'Database (Real)' : 'Generated (Fake)'}`);
+            console.log(`   Source: ${(post.metrics as any) && (post.metrics as any).likes > 0 ? 'Database (Real)' : 'Generated (Fake)'}`);
 
             // Simple analysis - no translation due to Gemini quota
             const analysis: AIAnalysisResult = {
@@ -92,7 +92,7 @@ export async function sendAllPending() {
             }, analysis);
 
             // Mark as sent
-            dbOperations.markDiscordSent(post.post_id);
+            await dbOperations.markDiscordSent(post.post_id);
             sentCount++;
             console.log(`✅ Sent!`);
 

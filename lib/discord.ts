@@ -39,7 +39,7 @@ export async function sendDiscordNotification(webhookUrl: string, post: any, ana
         },
         {
             name: "📊 Metrics",
-            value: `❤️ ${formatNumber(post.metrics?.likes || 0)} | 🔄 ${formatNumber(post.metrics?.retweets || 0)}`,
+            value: `❤️ ${formatNumber(post.metrics?.likes || 0)} | 🔄 ${formatNumber(post.metrics?.retweets || 0)} | 👁️ ${formatNumber(post.metrics?.views || 0)}`,
             inline: true
         }
     ];

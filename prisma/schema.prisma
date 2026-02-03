@@ -1,0 +1,69 @@
+// This is your Prisma schema file,
+// learn more about it in the docs: https://pris.ly/d/prisma-schema
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// Account Management
+model Account {
+  id                  String   @id @default(uuid())
+  name                String
+  cookies             Json     // Stored as JSON array
+  enabled             Boolean  @default(true)
+  cookieStatus        String?  // 'valid' | 'expired' | 'unknown'
+  cookieStatusMessage String?
+  
+  // Rate Limiting
+  scrapeCount         Int      @default(0)
+  dailyLimit          Int      @default(50)
+  lastResetDate       String?  // YYYY-MM-DD
+  
+  createdAt           DateTime @default(now())
+  lastUsed            DateTime?
+}
+
+// Search Configuration
+model SearchConfig {
+  id            String        @id @default(uuid())
+  keyword       String
+  maxPosts      Int           @default(10)
+  minFaves      Int           @default(0)
+  minRetweets   Int           @default(0)
+  minEngagement Int           @default(0)
+  enabled       Boolean       @default(true)
+  createdAt     DateTime      @default(now())
+  
+  // Relations
+  posts         ScrapedPost[]
+}
+
+// Scraped Posts
+model ScrapedPost {
+  id              String   @id @default(uuid())
+  postId          String   @unique
+  url             String
+  content         String
+  author          String
+  postedAt        DateTime?
+  scrapedAt       DateTime @default(now())
+  
+  // AI Analysis & Translation
+  translatedText  String?
+  aiAnalysis      Json?
+  qualityScore    Int?
+  metrics         Json?    // Added for likes, retweets, etc.
+  
+  // Discord Status
+  discordSent     Boolean  @default(false)
+  discordSentDate DateTime?
+  
+  // Relations
+  searchConfigId  String?
+  searchConfig    SearchConfig? @relation(fields: [searchConfigId], references: [id])
+}

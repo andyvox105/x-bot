@@ -5,10 +5,10 @@ import { getAvailableAccount } from '@/lib/multi-account';
 
 export async function POST(request: NextRequest) {
   // Kiểm tra xem có account available không
-  const availableAccount = getAvailableAccount();
+  const availableAccount = await getAvailableAccount();
   if (!availableAccount) {
     return NextResponse.json(
-      { 
+      {
         error: 'Không có account nào còn limit. Tất cả accounts đã đạt giới hạn hôm nay.',
         accountsStatus: 'all_limited'
       },
@@ -17,7 +17,7 @@ export async function POST(request: NextRequest) {
   }
 
   const scraper = new XComScraper();
-  
+
   try {
     // Xử lý body có thể rỗng
     let body = {};
@@ -30,13 +30,14 @@ export async function POST(request: NextRequest) {
       // Body rỗng hoặc không phải JSON, sử dụng giá trị mặc định
       body = {};
     }
-    
-    const { searchConfigId } = body as { searchConfigId?: number };
+
+    // searchConfigId should be string (UUID)
+    const { searchConfigId } = body as { searchConfigId?: string };
 
     // Lấy tất cả các config đang bật hoặc một config cụ thể
     let configs;
     if (searchConfigId) {
-      const config = dbOperations.getSearchConfig(searchConfigId);
+      const config = await dbOperations.getSearchConfig(searchConfigId);
       if (!config) {
         return NextResponse.json(
           { error: 'Không tìm thấy cấu hình' },
@@ -45,7 +46,8 @@ export async function POST(request: NextRequest) {
       }
       configs = [config];
     } else {
-      configs = dbOperations.getAllSearchConfigs().filter(c => c.enabled);
+      const allConfigs = await dbOperations.getAllSearchConfigs();
+      configs = allConfigs.filter(c => c.enabled);
     }
 
     if (configs.length === 0) {
@@ -63,13 +65,14 @@ export async function POST(request: NextRequest) {
     for (const [configId, posts] of results.entries()) {
       for (const post of posts) {
         try {
-          dbOperations.saveScrapedPost({
+          await dbOperations.saveScrapedPost({
             search_config_id: configId,
             post_id: post.postId,
             author: post.author,
             content: post.content,
             timestamp: post.timestamp,
             url: post.url,
+            metrics: post.metrics, // Add metrics
           });
           totalSaved++;
         } catch (error) {
@@ -79,8 +82,9 @@ export async function POST(request: NextRequest) {
     }
 
     // Lấy thông tin account đã sử dụng
-    const usedAccount = getAvailableAccount(); // Sẽ trả về account hiện tại hoặc null nếu hết
-    const nextAvailableAccount = getAvailableAccount();
+    // Re-check available accounts logic if needed, or simply return status
+    const usedAccount = await getAvailableAccount();
+    const nextAvailableAccount = await getAvailableAccount();
 
     return NextResponse.json({
       success: true,
@@ -92,13 +96,13 @@ export async function POST(request: NextRequest) {
           posts.length,
         ])
       ),
-      account: usedAccount ? {
-        name: usedAccount.name,
-        id: usedAccount.id,
+      account: availableAccount ? {
+        name: availableAccount.name,
+        id: availableAccount.id,
       } : null,
       nextAvailableAccount: nextAvailableAccount ? {
         name: nextAvailableAccount.name,
-        remaining: nextAvailableAccount.rateLimit.dailyLimit - nextAvailableAccount.rateLimit.scrapeCount,
+        remaining: (nextAvailableAccount.rateLimit?.dailyLimit || 50) - (nextAvailableAccount.rateLimit?.scrapeCount || 0),
       } : null,
     });
   } catch (error: any) {

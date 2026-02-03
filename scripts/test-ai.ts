@@ -20,7 +20,7 @@ async function testAI() {
     console.log("✅ HANA_API_KEY found:", process.env.HANA_API_KEY.substring(0, 10) + "...");
 
     // Get eligible posts from DB (previously scraped)
-    const eligiblePosts = dbOperations.getTodayEligiblePosts();
+    const eligiblePosts = await dbOperations.getTodayEligiblePosts();
     console.log(`📋 Found ${eligiblePosts.length} eligible posts in database.\n`);
 
     if (eligiblePosts.length === 0) {
@@ -60,3 +60,4 @@ async function testAI() {
 }
 
 testAI();
+

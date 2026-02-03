@@ -6,7 +6,8 @@ import {
   deleteAccount,
   getAccount,
   getAccountStatus,
-  checkDuplicateCookie
+  checkDuplicateCookie,
+  Account // Import type if needed
 } from '@/lib/multi-account';
 import { Cookie } from '@/lib/cookies';
 import { checkAuth } from '@/lib/auth';
@@ -17,7 +18,7 @@ export async function GET() {
   if (authError) return authError;
 
   try {
-    const accounts = getAllAccounts();
+    const accounts = await getAllAccounts();
 
     // Không trả về cookies vì lý do bảo mật
     const safeAccounts = accounts.map(acc => ({
@@ -25,11 +26,11 @@ export async function GET() {
       name: acc.name,
       enabled: acc.enabled,
       rateLimit: {
-        scrapeCount: acc.rateLimit.scrapeCount,
-        dailyLimit: acc.rateLimit.dailyLimit,
-        lastResetDate: acc.rateLimit.lastResetDate,
+        scrapeCount: acc.rateLimit?.scrapeCount || 0,
+        dailyLimit: acc.rateLimit?.dailyLimit || 50,
+        lastResetDate: acc.rateLimit?.lastResetDate,
       },
-      cookieCount: acc.cookies.length,
+      cookieCount: Array.isArray(acc.cookies) ? acc.cookies.length : 0,
       cookieStatus: acc.cookieStatus || 'unknown',
       cookieStatusMessage: acc.cookieStatusMessage,
       createdAt: acc.createdAt,
@@ -122,7 +123,7 @@ export async function POST(request: NextRequest) {
       : 50;
 
     // Check for duplicate cookies
-    const duplicateCheck = checkDuplicateCookie(validCookies);
+    const duplicateCheck = await checkDuplicateCookie(validCookies); // checkDuplicateCookie is likely async now or reads DB
     if (duplicateCheck.isDuplicate && duplicateCheck.existingAccount) {
       return NextResponse.json({
         success: false,
@@ -133,15 +134,15 @@ export async function POST(request: NextRequest) {
       }, { status: 409 });
     }
 
-    const account = addAccount(name || '', validCookies, limit);
+    const account = await addAccount(name || '', validCookies, limit);
 
     return NextResponse.json({
       success: true,
       account: {
         id: account.id,
         name: account.name,
-        cookieCount: account.cookies.length,
-        dailyLimit: account.rateLimit.dailyLimit,
+        cookieCount: Array.isArray(account.cookies) ? account.cookies.length : 0,
+        dailyLimit: account.rateLimit?.dailyLimit || 50,
       },
     }, { status: 201 });
   } catch (error: any) {
@@ -168,7 +169,7 @@ export async function PUT(request: NextRequest) {
       );
     }
 
-    const currentAccount = getAccount(id);
+    const currentAccount = await getAccount(id);
     if (!currentAccount) {
       return NextResponse.json(
         { error: 'Không tìm thấy account' },
@@ -201,7 +202,7 @@ export async function PUT(request: NextRequest) {
       updates.rateLimit = newRateLimit;
     }
 
-    const updated = updateAccount(id, updates);
+    const updated = await updateAccount(id, updates);
     if (!updated) {
       return NextResponse.json(
         { error: 'Không tìm thấy account' },
@@ -215,8 +216,8 @@ export async function PUT(request: NextRequest) {
         id: updated.id,
         name: updated.name,
         enabled: updated.enabled,
-        dailyLimit: updated.rateLimit.dailyLimit,
-        scrapeCount: updated.rateLimit.scrapeCount,
+        dailyLimit: updated.rateLimit?.dailyLimit,
+        scrapeCount: updated.rateLimit?.scrapeCount,
       },
     });
   } catch (error: any) {
@@ -243,7 +244,7 @@ export async function DELETE(request: NextRequest) {
       );
     }
 
-    const success = deleteAccount(id);
+    const success = await deleteAccount(id);
     if (!success) {
       return NextResponse.json(
         { error: 'Không tìm thấy account' },
@@ -259,3 +260,4 @@ export async function DELETE(request: NextRequest) {
     );
   }
 }
+

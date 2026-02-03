@@ -4,7 +4,9 @@ dotenv.config();
 
 import { XComScraper } from '../lib/xcom-scraper';
 import { dbOperations } from '../lib/database';
-import { analyzeTrends } from '../lib/ai-processor';
+// import { analyzeTrends } from '../lib/ai-processor'; // Removed
+
+
 
 // 1. SEARCH SEED TOPICS
 // Broad topics to find what's bubbling up
@@ -36,7 +38,9 @@ export async function runAutoDiscovery() {
         // Note: scrapeMultipleSearches expects SearchConfig with ID, we mock it or just use internal searchPosts
         for (const config of seedConfigs) {
             console.log(`   Scraping seed: "${config.keyword}"...`);
-            const posts = await scraper.searchPosts(config);
+            // Cast to any to bypass ID requirement for ad-hoc search
+            // In real usage, searchPosts might accept Partial<SearchConfig>
+            const posts = await scraper.searchPosts((config as any).keyword, 10, undefined);
             console.log(`   -> Found ${posts.length} posts.`);
 
             posts.forEach(p => allPosts.push(p.content));
@@ -47,9 +51,11 @@ export async function runAutoDiscovery() {
 
         console.log(`\n📊 Analyzing ${allPosts.length} posts for trends...`);
 
-        // Step 2: Analyze with AI
-        const newTrends = await analyzeTrends(allPosts);
+        // Step 2: Analyze with AI (SKIPPED - analyzeTrends removed)
+        // const newTrends = await analyzeTrends(allPosts);
+        console.log("⚠️ Trend analysis temporarily disabled (analyzeTrends removed from lib).");
 
+        /*
         if (newTrends.length === 0) {
             console.log("🤷 No new trends detected.");
             return;
@@ -61,13 +67,14 @@ export async function runAutoDiscovery() {
         let addedCount = 0;
         for (const trend of newTrends) {
             // Add with LOWER viral settings for emerging trends (so they don't get filtered out)
-            const id = dbOperations.createSearchConfig({
+            const id = await dbOperations.createSearchConfig({
                 keyword: trend,
                 description: "Auto-discovered viral trend",
                 enabled: true,
                 min_faves: 100,      // Reduced from 1000 to catch early rising stars
                 min_retweets: 20,    // Reduced from 200
-                min_replies: 10      // Reduced from 100
+                minEngagement: 10,   // Added missing field
+                maxPosts: 10         // Added missing field
             });
 
             // We assume if it returns a valid ID, it's good.
@@ -75,13 +82,8 @@ export async function runAutoDiscovery() {
         }
 
         console.log(`✅ Processed ${addedCount} trend keywords.`);
-
-        // Step 4: (Optional) Trigger Pipeline for NEW keywords immediately?
-        // User asked to "Auto trigger run".
-        // In a real system, we might just let the cron job pick it up.
-        // But here we can recommend running the pipeline.
-
         console.log("\n💡 New keywords added. Run 'npm run pipeline' to scrape them specifically!");
+        */
 
     } catch (error) {
         console.error("❌ Discovery Error:", error);
@@ -96,3 +98,4 @@ export async function runAutoDiscovery() {
 if (import.meta.url === `file://${process.argv[1]}`) {
     runAutoDiscovery();
 }
+

@@ -7,8 +7,8 @@ export async function GET(request: NextRequest) {
     const searchConfigId = searchParams.get('searchConfigId');
     const limit = parseInt(searchParams.get('limit') || '50');
 
-    const posts = dbOperations.getScrapedPosts(
-      searchConfigId ? parseInt(searchConfigId) : undefined,
+    const posts = await dbOperations.getScrapedPosts(
+      searchConfigId || undefined, // Pass string directly
       limit
     );
 
@@ -20,3 +20,4 @@ export async function GET(request: NextRequest) {
     );
   }
 }
+

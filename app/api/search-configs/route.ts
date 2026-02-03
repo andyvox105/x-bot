@@ -3,7 +3,7 @@ import { dbOperations } from '@/lib/database';
 
 export async function GET() {
   try {
-    const configs = dbOperations.getAllSearchConfigs();
+    const configs = await dbOperations.getAllSearchConfigs();
     return NextResponse.json(configs);
   } catch (error: any) {
     return NextResponse.json(
@@ -25,7 +25,7 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const id = dbOperations.createSearchConfig({
+    const id = await dbOperations.createSearchConfig({
       keyword: keyword.trim(),
       description: description?.trim() || '',
       enabled: enabled !== false,
@@ -39,3 +39,4 @@ export async function POST(request: NextRequest) {
     );
   }
 }
+

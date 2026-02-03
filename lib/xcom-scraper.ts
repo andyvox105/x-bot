@@ -111,7 +111,8 @@ export class XComScraper {
     // Use provided account or find available account
     let activeAccount = account;
     if (!activeAccount) {
-      activeAccount = getAvailableAccount() ?? undefined;
+      // getAvailableAccount is now async
+      activeAccount = await getAvailableAccount() ?? undefined;
     }
 
     // Fallback: use old cookies if no account available
@@ -210,7 +211,7 @@ export class XComScraper {
 
         // Mark this account's cookie as expired
         if (activeAccount) {
-          markCookieExpired(activeAccount.id, 'Login required detected - Cookie expired or invalid');
+          await markCookieExpired(activeAccount.id, 'Login required detected - Cookie expired or invalid');
         }
 
         return posts; // Return empty array
@@ -218,7 +219,7 @@ export class XComScraper {
 
       // If not required to login -> Cookie is still valid
       if (activeAccount) {
-        markCookieValid(activeAccount.id);
+        await markCookieValid(activeAccount.id);
       }
 
       // Wait for posts with timeout
@@ -355,15 +356,74 @@ export class XComScraper {
           const replyElem = await element.$('[data-testid="reply"]');
           const retweetElem = await element.$('[data-testid="retweet"]');
           const likeElem = await element.$('[data-testid="like"]');
-          // Views often in a span with aria-label or just text, harder to pin down generically but try:
-          // Often views are not reliably shown in list view for all posts, skipping views for strict filter to be safe or assuming 0.
+
+          // View count extraction
+          // Strategy: Look for the group with specific aria-label or just try to find the analytics link/icon
+          // X usually puts views in a link with href ending in /analytics, OR a group with aria-label
+          let viewElem = await element.$('a[href*="/analytics"]');
+
+          // Fallback: search by testid or aria-label often used for views
+          if (!viewElem) {
+            // Sometimes it's a div/group inside the status bar
+            // Often it's the 4th item if available.
+            // Let's try to look for the svg path typical for views or aria-label containing "View"
+            // But aria-label is on the group.
+            viewElem = await element.$('[data-testid="app-text-transition-container"]');
+            // Note: data-testid="app-text-transition-container" is very generic, used for all numbers.
+            // We need context.
+          }
+
+          // Better approach for Views: Iterate over all ACTION items and try to identify by aria-label
+          // But parsing aria-label of the BUTTON/LINK is safer. 
+          // Reply: aria-label="Reply, 10 replies"
+          // Retweet: aria-label="Retweet, 5 retweets"
+          // Like: aria-label="Like, 20 likes"
+          // View: aria-label="100 Views" or similar
+
+          // Use specific selectors if possible, otherwise rely on order or aria-label analysis 
+          // if we can't find a specific test-id for views (X changes this often).
+          // Current X often uses `[data-testid="analytics"]` or similar for the link.
+          // Let's assume there might be a dedicated path or we look at the text content of the 4th group.
 
           const replies = this.parseMetric(await replyElem?.getAttribute('aria-label') || await replyElem?.textContent() || '');
           const retweets = this.parseMetric(await retweetElem?.getAttribute('aria-label') || await retweetElem?.textContent() || '');
           const likes = this.parseMetric(await likeElem?.getAttribute('aria-label') || await likeElem?.textContent() || '');
 
+          // Extract attributes to find views
+          // Often views are just text in a specific group.
+          // Let's try to get all text from the action bar and infer.
+          // Or specifically look for an element with 'View' in aria-label
+          let views = 0;
+          try {
+            // Find all elements with aria-label containing "View"
+            // This is expensive? No, scoped to element.
+            const viewCandidates = await element.$$('[aria-label*="View"]');
+            for (const candidate of viewCandidates) {
+              const label = await candidate.getAttribute('aria-label');
+              if (label && label.match(/\d+\s*View/i)) {
+                views = this.parseMetric(label);
+                break;
+              }
+            }
+
+            // If still 0, try to find text directly if it has "Views"
+            if (views === 0) {
+              const allText = await element.textContent() || '';
+              const viewMatch = allText.match(/(\d+(?:[.,]\d+)?[KMB]?)\s*Views?/i);
+              if (viewMatch) {
+                views = this.parseMetric(viewMatch[1]); // Ensure suffix is handled by parseMetric if needed, but regex captures number + suffix? No, parseMetric expects text.
+                // parseMetric expects "1.5K" or "100". 
+                // Pass the full matched string "1.5K Views" to parseMetric? 
+                // parseMetric regex: /([\d,.]+)\s*(K|M|B)?/i
+                // So passing "1.5K Views" works.
+                views = this.parseMetric(viewMatch[0]);
+              }
+            }
+          } catch (e) {
+            // Ignore view extraction errors
+          }
+
           // STRICT CLIENT-SIDE FILTERING
-          // X search is fuzzy, so we must double-check.
 
           // 1. Check Language (if config specified 'en' and we detected 'ja', reject)
           // But be careful, language detection might be 'zxx' or 'und'. Only reject if explicitly mismatching a strong config.
@@ -440,7 +500,7 @@ export class XComScraper {
               timestamp,
               url: url || `https://x.com/i/web/status/${postId}`,
               language,
-              metrics: { likes, retweets, replies, views: 0 }
+              metrics: { likes, retweets, replies, views }
             });
           }
         } catch (error) {
@@ -472,16 +532,23 @@ export class XComScraper {
     return posts;
   }
 
-  async scrapeMultipleSearches(configs: SearchConfig[]): Promise<Map<number, XPost[]>> {
-    const results = new Map<number, XPost[]>();
+  async scrapeMultipleSearches(configs: SearchConfig[], maxTotalPosts: number = 100): Promise<Map<string, XPost[]>> {
+    const results = new Map<string, XPost[]>();
     let currentAccount: Account | null = null;
+    let totalPostsCollected = 0;
 
     for (const config of configs) {
+      if (totalPostsCollected >= maxTotalPosts) {
+        console.log(`\n🛑 Reached batch limit of ${maxTotalPosts} posts. Stopping scrape.`);
+        break;
+      }
+
       if (!config.enabled || !config.id) continue;
 
       try {
         // Find available account for each search (may switch account if needed)
-        const availableAccount = getAvailableAccount();
+        // Note: getAvailableAccount is async
+        const availableAccount = await getAvailableAccount();
         if (availableAccount && availableAccount.id !== currentAccount?.id) {
           currentAccount = availableAccount;
           console.log(`Switched to account: ${currentAccount.name}`);
@@ -489,7 +556,7 @@ export class XComScraper {
 
         if (!currentAccount) {
           console.warn('No available account, skipping scrape');
-          results.set(config.id, []);
+          results.set(config.id.toString(), []);
           continue;
         }
 
@@ -500,7 +567,6 @@ export class XComScraper {
 
         // Strategy: Try strict first. If 0 results, try moderate.
         let posts: XPost[] = [];
-        let usedFallback = false;
 
         // 1. Strict Search
         let query = this.constructQuery(strictConfig);
@@ -545,11 +611,12 @@ export class XComScraper {
         }
         */
 
-        results.set(config.id, posts);
+        results.set(config.id.toString(), posts);
+        totalPostsCollected += posts.length;
 
         // Record scrape for this account
         if (currentAccount) {
-          const scrapeRecord = recordAccountScrape(currentAccount.id);
+          const scrapeRecord = await recordAccountScrape(currentAccount.id);
           console.log(`Account ${currentAccount.name}: ${scrapeRecord.remaining}/${scrapeRecord.limit} remaining`);
         }
 
