@@ -3,6 +3,14 @@ import { SearchConfig } from './database';
 import { loadCookies, Cookie } from './cookies';
 import { getAvailableAccount, recordAccountScrape, Account, markCookieExpired, markCookieValid } from './multi-account';
 
+const DEFAULT_LANGUAGE = 'en';
+const DEFAULT_MAX_POST_AGE_HOURS = 24;
+const DEFAULT_MIN_FAVES = 5000;
+const DEFAULT_MIN_RETWEETS = 200;
+const QUERY_MIN_FAVES_CAP = 500;
+const QUERY_MIN_RETWEETS_CAP = 100;
+const USE_LIVE_SEARCH = true;
+
 export interface XPost {
   postId: string;
   author: string;
@@ -44,25 +52,36 @@ export class XComScraper {
     }
   }
 
-  private constructQuery(config: SearchConfig): string {
-    let query = config.keyword;
+  private extractLangFromQuery(query: string): string | null {
+    const match = query.match(/\blang:([a-z-]+)/i);
+    return match ? match[1].toLowerCase() : null;
+  }
 
-    if (config.language) {
-      query += ` lang:${config.language}`;
+  private constructQuery(config: SearchConfig): string {
+    let query = config.keyword?.trim() || '';
+
+    const hasLang = /\blang:/.test(query);
+    const language = config.language || DEFAULT_LANGUAGE;
+    if (language && !hasLang) {
+      query += ` lang:${language}`;
     }
 
     if (config.verified_only) {
       query += ` filter:blue_verified`;
     }
 
-    if (config.min_faves) query += ` min_faves:${config.min_faves}`;
-    if (config.min_retweets) query += ` min_retweets:${config.min_retweets}`;
+    const effectiveMinFaves = Math.min(config.min_faves ?? DEFAULT_MIN_FAVES, QUERY_MIN_FAVES_CAP);
+    const effectiveMinRetweets = Math.min(config.min_retweets ?? DEFAULT_MIN_RETWEETS, QUERY_MIN_RETWEETS_CAP);
+    if (effectiveMinFaves > 0) query += ` min_faves:${effectiveMinFaves}`;
+    if (effectiveMinRetweets > 0) query += ` min_retweets:${effectiveMinRetweets}`;
     if (config.min_replies) query += ` min_replies:${config.min_replies}`;
     // min_views is not a valid X search operator, so we remove it.
 
-    if (config.time_window_hours) {
+    const hasSince = /\bsince:\d{4}-\d{2}-\d{2}\b/.test(query);
+    const timeWindowHours = config.time_window_hours ?? DEFAULT_MAX_POST_AGE_HOURS;
+    if (timeWindowHours && !hasSince) {
       const sinceDate = new Date();
-      sinceDate.setHours(sinceDate.getHours() - config.time_window_hours);
+      sinceDate.setHours(sinceDate.getHours() - timeWindowHours);
       const dateString = sinceDate.toISOString().split('T')[0];
       query += ` since:${dateString}`;
     }
@@ -162,7 +181,8 @@ export class XComScraper {
 
       // Navigate to X.com search with longer timeout
       // Remove &f=live to default to "Top" search (Trending)
-      const searchUrl = `https://x.com/search?q=${encodeURIComponent(keyword)}&src=typed_query`;
+      const liveParam = USE_LIVE_SEARCH ? '&f=live' : '';
+      const searchUrl = `https://x.com/search?q=${encodeURIComponent(keyword)}&src=typed_query${liveParam}`;
       await page.goto(searchUrl, {
         waitUntil: 'domcontentloaded',
         timeout: 60000, // 60 seconds
@@ -267,6 +287,13 @@ export class XComScraper {
         postElements = await page.$$('article');
         console.log(`Found ${postElements.length} article elements`);
       }
+
+      const requiredLanguage = config?.language || this.extractLangFromQuery(keyword) || DEFAULT_LANGUAGE;
+      const maxPostAgeHours = config?.time_window_hours ?? DEFAULT_MAX_POST_AGE_HOURS;
+      const effectiveMinFaves = Math.min(config?.min_faves ?? DEFAULT_MIN_FAVES, QUERY_MIN_FAVES_CAP);
+      const effectiveMinRetweets = Math.min(config?.min_retweets ?? DEFAULT_MIN_RETWEETS, QUERY_MIN_RETWEETS_CAP);
+      const minEngagement = config?.minEngagement ?? 0;
+      const nowMs = Date.now();
 
       for (let i = 0; i < Math.min(postElements.length, limit); i++) {
         try {
@@ -423,29 +450,7 @@ export class XComScraper {
             // Ignore view extraction errors
           }
 
-          // STRICT CLIENT-SIDE FILTERING
-
-          // 1. Check Language (if config specified 'en' and we detected 'ja', reject)
-          // But be careful, language detection might be 'zxx' or 'und'. Only reject if explicitly mismatching a strong config.
-          // Japanese posts usually have lang="ja".
-          if (keyword.includes('lang:en') && language === 'ja') {
-            continue; // Skip Japanese posts if we wanted English
-          }
-
-          // 2. Check Metrics (strict)
-          // We extract the config from the query string logic or pass it down? 
-          // Since we are inside searchPosts, we only have 'keyword'. 
-          // We need to parse strict requirements from the keyword OR just trust the result? 
-          // User wants strict 10k. 
-          // NOTE: searchPosts doesn't know the Config object directly, it just gets a string query.
-          // However, for this specific request, we can enforce "If the query asks for min_faves, we check it".
-
-          // Simple heuristic: If raw text contains 'min_faves:10000', do we check?
-          // Better approach: User is extremely annoyed. Let's filter aggressively based on the extracted numbers.
-          // If we scraped 17 views (or 0 likes), it's garbage.
-
-          // Filter: Must have at least SOME engagement if it's a "viral" search.
-          // Let's passed explicit filters if possible, but for now, rely on parsed metrics.
+          // STRICT CLIENT-SIDE FILTERING (trend-friendly)
 
           // Extract post URL
           let url = '';
@@ -473,22 +478,42 @@ export class XComScraper {
 
           // STRICT CLIENT-SIDE FILTERING
 
-          if (config) {
-            // 1. Language Check
-            if (config.language === 'en' && language === 'ja') {
-              console.log(`Skipped post ${postId} (Language mismatch: detected ${language})`);
-              continue;
-            }
+          // 1. Language Check (English-only default)
+          if (requiredLanguage && language && language !== requiredLanguage) {
+            console.log(`Skipped post ${postId} (Language mismatch: detected ${language})`);
+            continue;
+          }
 
-            // 2. Metrics Check (Strict)
-            if (config.min_faves && likes < config.min_faves) {
-              console.log(`Skipped post ${postId} (Low likes: ${likes} < ${config.min_faves})`);
+          // 2. Recency Check (trend focus)
+          const postedAtMs = Date.parse(timestamp);
+          let ageHours: number | null = null;
+          if (!isNaN(postedAtMs) && maxPostAgeHours > 0) {
+            ageHours = (nowMs - postedAtMs) / (1000 * 60 * 60);
+            if (ageHours > maxPostAgeHours) {
+              console.log(`Skipped post ${postId} (Too old: ${ageHours.toFixed(1)}h > ${maxPostAgeHours}h)`);
               continue;
             }
-            if (config.min_retweets && retweets < config.min_retweets) {
-              console.log(`Skipped post ${postId} (Low retweets: ${retweets} < ${config.min_retweets})`);
-              continue;
-            }
+          }
+
+          // 3. Metrics Check (trend-friendly thresholds)
+          const ageFactor = ageHours !== null ? Math.min(1, Math.max(0.3, ageHours / 12)) : 1;
+          const dynamicMinFaves = Math.round(effectiveMinFaves * ageFactor);
+          const dynamicMinRetweets = Math.round(effectiveMinRetweets * ageFactor);
+
+          if (dynamicMinFaves > 0 && likes < dynamicMinFaves) {
+            console.log(`Skipped post ${postId} (Low likes: ${likes} < ${dynamicMinFaves})`);
+            continue;
+          }
+          if (dynamicMinRetweets > 0 && retweets < dynamicMinRetweets) {
+            console.log(`Skipped post ${postId} (Low retweets: ${retweets} < ${dynamicMinRetweets})`);
+            continue;
+          }
+
+          // 4. Minimum combined engagement (if set)
+          const engagement = likes + retweets + replies;
+          if (minEngagement > 0 && engagement < minEngagement) {
+            console.log(`Skipped post ${postId} (Low engagement: ${engagement} < ${minEngagement})`);
+            continue;
           }
 
           // Only add post if it has content
@@ -572,7 +597,8 @@ export class XComScraper {
         let query = this.constructQuery(strictConfig);
         console.log(`Scraping (Strict): "${query}" (Original: "${config.keyword}")`);
         // Pass strictly the config to enable client-side filtering
-        posts = await this.searchPosts(strictConfig, 10, currentAccount);
+        const perConfigLimit = strictConfig.maxPosts || 10;
+        posts = await this.searchPosts(strictConfig, perConfigLimit, currentAccount);
 
         // 2. Fallback Logic DISABLED by user request (Strict Mode Only)
         // System will now return 0 results if the strict viral criteria are not met.

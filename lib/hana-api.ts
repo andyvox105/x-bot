@@ -124,6 +124,18 @@ const TRUSTED_SOURCES = [
     'karpathy', 'ylecun', 'ilyasut', 'drfeifei', 'jeffdean'
 ];
 
+const AUTHORITY_KEYWORDS = [
+    'official', 'research', 'lab', 'labs', 'institute', 'university',
+    'press', 'journal', 'news', 'times', 'post', 'review', 'economist',
+    'nature', 'science'
+];
+
+const TREND_WEIGHTS = {
+    authority: 0.5,
+    velocity: 0.3,
+    engagement: 0.2
+};
+
 // Quality content keywords
 const QUALITY_KEYWORDS = [
     'announced', 'launching', 'released', 'breakthrough', 'introducing',
@@ -137,6 +149,110 @@ const SPAM_KEYWORDS = [
     'giveaway', 'airdrop', 'free money', 'dm me', 'link in bio',
     'follow me', 'retweet to win', '$btc', '$eth', '$sol', 'crypto pump'
 ];
+
+function clampScore(value: number): number {
+    return Math.max(0, Math.min(100, Math.round(value)));
+}
+
+function getAuthorityScore(author: string): { score: number; label: string } {
+    const authorLower = author.toLowerCase();
+    if (TRUSTED_SOURCES.some(source => authorLower.includes(source))) {
+        return { score: 100, label: 'trusted' };
+    }
+    if (AUTHORITY_KEYWORDS.some(kw => authorLower.includes(kw))) {
+        return { score: 60, label: 'org-like' };
+    }
+    return { score: 30, label: 'unknown' };
+}
+
+function getEngagement(metrics?: { likes?: number; retweets?: number; replies?: number }) {
+    const likes = metrics?.likes || 0;
+    const retweets = metrics?.retweets || 0;
+    const replies = metrics?.replies || 0;
+    const engagement = likes + (retweets * 2) + replies;
+    return { likes, retweets, replies, engagement };
+}
+
+function getEngagementScore(engagement: number): number {
+    if (engagement >= 50000) return 100;
+    if (engagement >= 20000) return 85;
+    if (engagement >= 10000) return 70;
+    if (engagement >= 3000) return 55;
+    if (engagement >= 1000) return 40;
+    if (engagement >= 300) return 25;
+    return 10;
+}
+
+function getVelocityScore(engagement: number, postedAt?: string): { score: number; perHour: number; ageHours: number | null } {
+    if (!postedAt) return { score: 0, perHour: 0, ageHours: null };
+    const postedMs = Date.parse(postedAt);
+    if (isNaN(postedMs)) return { score: 0, perHour: 0, ageHours: null };
+    const ageHours = Math.max(1, (Date.now() - postedMs) / (1000 * 60 * 60));
+    const perHour = engagement / ageHours;
+
+    let score = 10;
+    if (perHour >= 5000) score = 100;
+    else if (perHour >= 2000) score = 85;
+    else if (perHour >= 800) score = 70;
+    else if (perHour >= 300) score = 55;
+    else if (perHour >= 100) score = 40;
+    else if (perHour >= 30) score = 25;
+
+    return { score, perHour, ageHours };
+}
+
+function getQualityAdjustments(content: string): { bonus: number; penalty: number; notes: string[] } {
+    const contentLower = content.toLowerCase();
+    const notes: string[] = [];
+
+    const qualityMatches = QUALITY_KEYWORDS.filter(kw => contentLower.includes(kw)).length;
+    const qualityBonus = Math.min(10, qualityMatches * 3);
+    if (qualityBonus > 0) notes.push(`quality+${qualityBonus}`);
+
+    const spamMatches = SPAM_KEYWORDS.filter(kw => contentLower.includes(kw)).length;
+    const spamPenalty = spamMatches > 0 ? 35 : 0;
+    if (spamPenalty > 0) notes.push('spam-35');
+
+    let lengthPenalty = 0;
+    if (content.length < 50) {
+        lengthPenalty = 10;
+        notes.push('short-10');
+    }
+
+    return {
+        bonus: qualityBonus,
+        penalty: spamPenalty + lengthPenalty,
+        notes
+    };
+}
+
+function calculateAuthorityTrendScore(
+    content: string,
+    author: string,
+    metrics?: { likes?: number; retweets?: number; replies?: number },
+    postedAt?: string
+): { score: number; reason: string } {
+    const authority = getAuthorityScore(author);
+    const { engagement } = getEngagement(metrics);
+    const engagementScore = getEngagementScore(engagement);
+    const velocity = getVelocityScore(engagement, postedAt);
+    const adjustments = getQualityAdjustments(content);
+
+    const baseScore =
+        (authority.score * TREND_WEIGHTS.authority) +
+        (velocity.score * TREND_WEIGHTS.velocity) +
+        (engagementScore * TREND_WEIGHTS.engagement);
+
+    const finalScore = clampScore(baseScore + adjustments.bonus - adjustments.penalty);
+
+    const reasonParts = [
+        `authority:${authority.score}(${authority.label})`,
+        `velocity:${velocity.score}`,
+        `engagement:${engagementScore}`
+    ];
+    if (adjustments.notes.length > 0) reasonParts.push(`adj:${adjustments.notes.join(',')}`);
+    return { score: finalScore, reason: reasonParts.join(' | ') };
+}
 
 export function calculateQualityScore(content: string, author: string, metrics?: { likes?: number; retweets?: number; replies?: number }): number {
     let score = 50; // Base score
@@ -353,25 +469,39 @@ Return only JSON (no further explanation):
 export async function scorePostWithAI(
     content: string,
     author: string,
-    metrics?: { likes?: number; retweets?: number; replies?: number }
+    metrics?: { likes?: number; retweets?: number; replies?: number },
+    postedAt?: string
 ): Promise<{ score: number; reason: string; category?: string }> {
+    const trendScore = calculateAuthorityTrendScore(content, author, metrics, postedAt);
+
     // Try OpenAI first
     const openaiResult = await classifyPostWithOpenAI(content, author, metrics);
 
     if (openaiResult) {
-        console.log(`   🤖 OpenAI: ${openaiResult.score}/100 (${openaiResult.category})`);
+        let adjustedScore = trendScore.score;
+
+        if (openaiResult.category === 'Crypto/Spam') {
+            adjustedScore = clampScore(adjustedScore - 40);
+        }
+        if (openaiResult.viralPotential === 'high') {
+            adjustedScore = clampScore(adjustedScore + 5);
+        } else if (openaiResult.viralPotential === 'low') {
+            adjustedScore = clampScore(adjustedScore - 5);
+        }
+
+        console.log(`   🤖 OpenAI: ${openaiResult.score}/100 (${openaiResult.category}) | TrendScore: ${trendScore.score}/100`);
         return {
-            score: openaiResult.score,
-            reason: openaiResult.reason,
+            score: adjustedScore,
+            reason: `${trendScore.reason} | AI:${openaiResult.category}/${openaiResult.viralPotential}`,
             category: openaiResult.category,
         };
     }
 
-    // Fallback to heuristics
-    const heuristicScore = calculateQualityScore(content, author, metrics);
-    console.log(`   📊 Heuristics: ${heuristicScore}/100`);
+    // Fallback to authority+trend heuristics
+    const heuristicScore = trendScore.score;
+    console.log(`   📊 Trend Heuristics: ${heuristicScore}/100`);
     return {
         score: heuristicScore,
-        reason: heuristicScore >= 60 ? 'Quality content (heuristics)' : `Low score: ${heuristicScore}/100`,
+        reason: trendScore.reason,
     };
 }

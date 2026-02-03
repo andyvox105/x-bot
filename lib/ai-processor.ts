@@ -62,7 +62,7 @@ export async function selectTopQualityPosts(posts: any[], topN: number = 3): Pro
 
     for (let i = 0; i < posts.length; i++) {
         const post = posts[i];
-        const result = await scorePostWithAI(post.content, post.author, post.metrics);
+        const result = await scorePostWithAI(post.content, post.author, post.metrics, post.timestamp);
         allScored.push({
             post,
             score: result.score,
@@ -84,23 +84,41 @@ export async function selectTopQualityPosts(posts: any[], topN: number = 3): Pro
     console.log(`   - Lowest: ${allScored[allScored.length - 1]?.score || 0}`);
     console.log(`   - Average: ${Math.round(allScored.reduce((sum, p) => sum + p.score, 0) / allScored.length)}`);
 
-    // Get top N highest scoring posts
-    const topCandidates = allScored.slice(0, topN);
+    // Filter out low-quality candidates (trend/authority focused)
+    const MIN_TREND_SCORE = 70;
+    const strongCandidates = allScored.filter(p => p.score >= MIN_TREND_SCORE);
 
-    console.log(`\n🏆 Top ${topN} posts selected:`);
-    topCandidates.forEach((p, i) => {
+    // Get top N highest scoring posts
+    const topCandidates = strongCandidates.length > 0
+        ? strongCandidates.slice(0, topN)
+        : allScored.slice(0, topN);
+
+    // Simple diversity: avoid same author if possible
+    const diversified: typeof topCandidates = [];
+    const seenAuthors = new Set<string>();
+    for (const item of topCandidates) {
+        const authorKey = (item.post.author || '').toLowerCase().trim();
+        if (authorKey && seenAuthors.has(authorKey)) continue;
+        diversified.push(item);
+        if (authorKey) seenAuthors.add(authorKey);
+        if (diversified.length >= topN) break;
+    }
+    const finalCandidates = diversified.length > 0 ? diversified : topCandidates;
+
+    console.log(`\n🏆 Top ${finalCandidates.length} posts selected:`);
+    finalCandidates.forEach((p, i) => {
         console.log(`   ${i + 1}. Score: ${p.score} - ${p.post.author?.substring(0, 40)}${p.category ? ` (${p.category})` : ''}`);
     });
 
     // PHASE 2: Only translate top N posts (saves API calls)
-    console.log(`\n📝 Translating ${topCandidates.length} posts to Japanese & Vietnamese...`);
+    console.log(`\n📝 Translating ${finalCandidates.length} posts to Japanese & Vietnamese...`);
 
     const { translateToVietnamese, translateToJapanese, generateSummaryBullets } = await import('./hana-api');
     const scoredPosts: PostWithScore[] = [];
 
-    for (let i = 0; i < topCandidates.length; i++) {
-        const { post, score } = topCandidates[i];
-        console.log(`   [${i + 1}/${topCandidates.length}] Translating: ${post.author?.substring(0, 30)}...`);
+    for (let i = 0; i < finalCandidates.length; i++) {
+        const { post, score } = finalCandidates[i];
+        console.log(`   [${i + 1}/${finalCandidates.length}] Translating: ${post.author?.substring(0, 30)}...`);
 
         try {
             // Translate content to both languages (parallel)
@@ -125,7 +143,7 @@ export async function selectTopQualityPosts(posts: any[], topN: number = 3): Pro
             console.log(`   ✅ Translated! (VI + JP)`);
 
             // Small delay between API calls
-            if (i < topCandidates.length - 1) {
+            if (i < finalCandidates.length - 1) {
                 await new Promise(r => setTimeout(r, 1000));
             }
         } catch (error) {
